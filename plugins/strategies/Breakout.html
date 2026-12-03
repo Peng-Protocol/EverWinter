@@ -1,6 +1,6 @@
 <!--
   Breakout Plugin for PseudoChaser and PseudoWinter (unified)
-  Random cond. bundles at each ticker's own average top and bottom moves, re-bundled after a loss until the ticker wins. No scoring, no forecasting, no volume watch.
+  Random cond. bundles at each ticker's own average top and bottom moves, re-bundled after a loss until the ticker wins or runs out of retries. No scoring, no forecasting, no volume watch.
 
   Each batch picks tickers (up to Max bundles; one bundle per ticker; random, or in the Entry sorting order below) and reads the last twenty-four closed 1hr candles of each. The candles are split by colour: the green candles (close above open) give the
   average TOP move, the mean of (high - open) / open, in %; the red candles (close below open) give the average BOTTOM move, the mean of (open - low) / open, in %. Doji candles count for neither; a ticker with no green
@@ -13,15 +13,24 @@
   Edges: two buttons, Top and Bottom, choose which cond. the bundle is made of. Both on = the pair above. One on = a single cond. at that edge only. Default: Chaser Top only, Winter Bottom only; at least one stays on.
   With a single edge the bundle's worst case is one average move the OTHER way: if the ticker gets there before the cond. fills, the cond. is cancelled and the ticker is scheduled for another bundle (Retry below).
 
-  Entry sorting: four buttons, +Fund / -Fund / +24h / -24h, order the tickers a batch tries first. + puts the highest value first, - the lowest (most negative) first; a bot can hold only one end of each (+Fund or -Fund, +24h or -24h), and none selected means random.
-  With both Fund and 24h on, each ticker's percentile rank on each (ties share their average rank, a missing value ranks lowest) is averaged into one blended score. Ties keep a random order. Default: Chaser -Fund and +24h, Winter +Fund and -24h.
-  While sorting is on, a ticker that was tried and not placed sits out for an hour, so tickers that keep failing cannot hold the top of the list. Scheduled retries still go first.
+  Groups: a toggle, Off by default. On, a scan fetches the last 24 closed 1hr candles of Scan tickers random eligible tickers (default 100), runs the two filters below on them, and sorts what is left into groups of tickers that move alike.
+  Similarity is the Pearson correlation of the 24 hourly candle moves (close against open). A ticker that correlates under 50% with more than half of the other members of its group does not belong: it moves to the group it fits best, or starts a group of its own.
+  Groups of two or more are named Alpha, Beta, Gamma... in the order they form, then Alpha 2, Beta 2... once the letters run out. A ticker that fits no group has no correlation (that takes two or more tickers), so it is not listed in the table.
+  Entries come from the groups only. Each group of two or more scores a third each for its size (against the largest group), its strength (against the strongest group) and its volume correlation (against the highest), where strength is its average correlation or its strongest inverse (con) link, whichever is greater; the best score goes first, and inside a group the most strongly linked tickers go first.
+  Volume correlation: how alike the members' hour-to-hour volume changes are. The 24 hourly turnovers give 23 changes (log of each hour over the one before), and a group's volume correlation is the average Pearson correlation of those changes over all its member pairs. Groups are still formed by price moves only.
+  Inverse (con): two tickers correlating -50% or worse are "X con Y"; so are two groups whose members correlate -50% or worse with each other on average, across all their pairs (a ticker that fits no group can still be inverse to another ticker or to a group, so "SOL con Alpha" and "SOL con DOGE" exist too).
+  Con links are listed under the group table, strongest first (a ticker pair that a group link already covers is not listed again), and count towards the strength of the groups they touch; entries still come only from groups of two or more.
+  A ticker that fits no group is never entered. Scheduled retries still go first and ignore the groups. Off = random tickers, as before.
+  The group table lists every group of two or more with its ticker count, average correlation and volume correlation, strongest correlation first; hovering a group name lists its tickers (a click pins the list open until you click elsewhere) with how much each correlates with the rest of the group.
+  The last scan is saved in its own storage key (the bot's key + _bo_groups), not in the config, so the table is still there after a reload.
+  Validity hours (default 4): a scan's correlations and inverse correlations stay valid for that long. Entries are drawn from the saved scan until it expires or has no tickers left to enter, then the tickers are scanned again (even when nothing can be placed, so the table stays current). 0 = scan on every batch.
+  The counter under LIVE shows the tickers graylisted as stablecoins or illiquid against the tickers still eligible.
 
   Hold: a bundle stands for Order life (default 1440 min), then it is cancelled. There is no watch and no poll, the host's own cond. watcher does the filling.
 
   Retry: when a Breakout position closes at a loss (the host's net result, fees and funding included), or a single-edge ticker goes the other way before its cond. fills, its ticker is scheduled for another bundle, built fresh from the latest 24 candles. The next batch places the scheduled
   tickers first, then fills the rest at random. A ticker stays scheduled until one of its Breakout positions closes at a win; a bundle that expires unfilled does not clear it, the ticker is bundled again. A scheduled ticker is dropped
-  only when it fails a filter (graylisted) or is banned by the host.
+  when it fails a filter (graylisted), is banned by the host, or has failed more often than Max retries allows (default 2; a loss and a wrong-way cancel each count as one failure), after which it is a normal ticker again.
 
   Max positions: once open positions reach the host's Max Positions, every pending bundle is cancelled and no new ones are placed (scheduled tickers wait). They resume when a slot frees.
   A bundle also needs a free host cond. slot (Max Cond. Orders); Max bundles is the plugin's own limit on top of it.
@@ -41,7 +50,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.31.1'; // Change: Edge and Sort buttons 25% smaller | 1.31.0: Entry sorting (+Fund / -Fund / +24h / -24h, blended when both are on; Chaser -Fund +24h, Winter +Fund -24h by default) | 1.30.2: one edge places a regular cond., not a bundle | 1.30.1: fixed the edge lookup running before it was declared in _boPlace (no bundles were placed) | 1.30.0: Top / Bottom edge buttons (Chaser Top, Winter Bottom by default); with one edge a ticker that goes the other way is scheduled for another bundle | 1.29.1: the retry counter lists its tickers with the new bundles each has had, on hover | 1.29.0: restructured to random cond. bundles at the average top / bottom moves, held for Order life, re-bundled after a loss until a win; Both, On break, Funding, Cull, volume watch and break counter removed | previous: 1.28.0 — Funding Cull
+  const VERSION = '1.36.2'; // Change: tickers that fit no group are no longer listed in the group table, since a correlation takes two or more tickers | 1.36.1: a saved scan from an older version is dropped and rescanned, instead of being reused with blank volume columns for up to Validity hours | 1.36.0: volume correlation, the hour-to-hour volume changes of a group's tickers, is a third metric next to group size and correlation / inverse strength | 1.35.0: Validity hours (default 4): a scan's correlations and inverse correlations are used for entries until they expire, then the tickers are scanned again | 1.34.0: inverse correlation (con): ticker and group pairs that move opposite are listed, and a group's strength is the larger of its average correlation and its strongest con link | 1.33.1: Max retries defaults to 2 (the first try plus two retries is three tries) | 1.33.0: Max retries (default 2) limits how many times a failed ticker is bundled again, then it is dropped from the schedule | 1.32.5: the group table is saved in its own storage key instead of the config (1.32.4 put it in the config) | 1.32.4: the group table is saved with the config and comes back after a reload | 1.32.3: a ticker alone in its group shows its symbol instead of a group name (and uses up no Greek letter) | 1.32.2: a click pins a group's ticker list open until you click elsewhere, so long lists can be scrolled | 1.32.1: the group scan runs on every batch, even with no free bundle slot or at max positions, so the table fills; a stuck fetch times out after 20s | 1.32.0: Groups replaces Sort (24 1hr candles of a scan sample correlated into groups, entries from the best group, group table, filtered / remaining counter) | 1.31.1: Edge and Sort buttons 25% smaller | 1.31.0: Entry sorting (+Fund / -Fund / +24h / -24h, blended when both are on; Chaser -Fund +24h, Winter +Fund -24h by default) | 1.30.2: one edge places a regular cond., not a bundle | 1.30.1: fixed the edge lookup running before it was declared in _boPlace (no bundles were placed) | 1.30.0: Top / Bottom edge buttons (Chaser Top, Winter Bottom by default); with one edge a ticker that goes the other way is scheduled for another bundle | 1.29.1: the retry counter lists its tickers with the new bundles each has had, on hover | 1.29.0: restructured to random cond. bundles at the average top / bottom moves, held for Order life, re-bundled after a loss until a win; Both, On break, Funding, Cull, volume watch and break counter removed | previous: 1.28.0 — Funding Cull
   let   WINTER  = false;   // set in transform() from the host
   const CANDLES = 24;      // closed 1hr candles the top / bottom moves are read from
   const HOUR_MS = 3600000;
@@ -50,14 +59,22 @@
   const MIN_SPAN_PCT = 1;          // stablecoin filter: least % span the 24 candles must cover
   const MAX_GAP_MS   = 12000;      // illiquidity filter: most average ms between the last 3 trades
   const GRAY_MS      = 7 * 86400000; // graylist time for a ticker that fails either filter
-  const COOL_MS      = 3600000;      // with Entry sorting on, a ticker tried and not placed sits out this long
+  const CORR_MIN     = 0.5;          // groups: two tickers are alike when their correlation is at least this
+  const CON_MAX      = -0.5;         // groups: two tickers (or two groups, on average across their members) are inverse (con) at or below this
+  const SNAP_V       = 3;            // saved-scan layout; raise it whenever the rows change, so an older saved scan is rescanned instead of reused
+  const SCAN_MAX     = 300;          // groups: most tickers a scan may fetch
+  const SCAN_CONC    = 5;            // groups: candle fetches in flight at once
+  const GREEK = ['Alpha', 'Beta', 'Gamma', 'Delta', 'Epsilon', 'Zeta', 'Eta', 'Theta', 'Iota', 'Kappa', 'Lambda', 'Mu', 'Nu', 'Xi', 'Omicron', 'Pi', 'Rho', 'Sigma', 'Tau', 'Upsilon', 'Phi', 'Chi', 'Psi', 'Omega'];
 
   const BO_DEFAULT_CFG = Object.freeze({
     boEnabled: true,   // Breakout mode
     boMaxBundles: 30,  // Max bundles: how many tickers hold a cond. bundle at once (1-100)
     boLifeMins: 1440,  // Order life: how long a bundle stands before it is cancelled
+    boMaxRetry: 2,     // Max retries: how many times a failed ticker is bundled again before it is dropped from the schedule (0 = no retries)
+    boGroups: false,   // Groups: enter only from the best group of tickers that move alike (off = random tickers)
+    boValidH: 4,       // Validity hours: how long a scan's correlations and inverse correlations stay valid before the tickers are scanned again (0 = every batch)
+    boScanN: 100,      // Scan tickers: how many tickers get their 24 candles fetched and grouped per scan (10-300)
     // boTop / boBottom (which edges get a cond.) are set in init(): Chaser Top only, Winter Bottom only.
-    // boFund / boChg (entry sorting, 1 = highest first, -1 = lowest first, 0 = off) are set in init(): Chaser -1 / 1, Winter 1 / -1.
     boRedo: {},       // symbol -> { n: losses so far, w: wrong-way cancels so far, t: ms of the last loss / wrong-way cancel, b: new bundles given since the first retry }; stays until the ticker wins
     boClosedMark: 0,   // closedAt of the newest closed trade already settled (win / loss)
     boWhite: {},       // symbol -> epoch ms it was confirmed liquid; skips the trade fetch for a week
@@ -91,6 +108,15 @@
       .bo-edge:disabled { opacity:.4; cursor:not-allowed; }
       .bo-in:disabled { opacity:.4; cursor:not-allowed; }
       .bo-in { width:60px; font-family:var(--mono); font-size:10px; background:rgba(255,255,255,.03); border:1px solid rgba(255,255,255,.12); border-radius:3px; color:var(--text-hi); padding:2px 5px; }
+      .bo-grp { margin-top:6px; font-family:var(--mono); font-size:9px; color:var(--text-mid); }
+      .bo-gh, .bo-gr { display:grid; grid-template-columns:1fr 40px 48px 48px; gap:6px; align-items:center; padding:1.5px 4px; }
+      .bo-gh { color:var(--text-lo); border-bottom:1px solid rgba(var(--bo-rgb),.2); }
+      .bo-gh span:nth-child(n+2), .bo-gr > span { text-align:right; }
+      .bo-gr.c2, .bo-gh.c2 { grid-template-columns:1fr 52px; }
+      .bo-gc { color:var(--bo-acc); }
+      .bo-gr.sel { background:rgba(var(--bo-rgb),.08); border-radius:2px; }
+      .bo-gn { position:relative; width:max-content; color:var(--bo-acc); font-weight:700; cursor:help; }
+      .bo-gpop { right:auto; width:max-content; min-width:150px; max-width:230px; max-height:170px; overflow-y:auto; overscroll-behavior:contain; z-index:30; white-space:pre-line; font-weight:400; }
     `,
 
     slots: {
@@ -124,15 +150,28 @@
                 <div class="bo-hint" x-show="tip">Picks which edges get a cond., and with one edge a ticker that first moves an average move the other way is scheduled for another bundle.</div>
               </div>
               <div x-data="{ tip: false }" style="margin-top:8px">
-                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                  <span class="lbl" style="margin:0">Sort</span>
-                  <button type="button" class="bo-edge" :class="cfg.boFund===1?'on':''" :disabled="cfgLocked" @click.prevent="_boSortSet('boFund',1)">+Fund</button>
-                  <button type="button" class="bo-edge" :class="cfg.boFund===-1?'on':''" :disabled="cfgLocked" @click.prevent="_boSortSet('boFund',-1)">-Fund</button>
-                  <button type="button" class="bo-edge" :class="cfg.boChg===1?'on':''" :disabled="cfgLocked" @click.prevent="_boSortSet('boChg',1)">+24h</button>
-                  <button type="button" class="bo-edge" :class="cfg.boChg===-1?'on':''" :disabled="cfgLocked" @click.prevent="_boSortSet('boChg',-1)">-24h</button>
+                <div style="display:flex;align-items:center;gap:6px">
+                  <span class="lbl" style="margin:0">Groups</span>
+                  <button type="button" class="bo-edge" :class="cfg.boGroups?'on':''" :disabled="cfgLocked" @click.prevent="_boGroupsToggle()" x-text="cfg.boGroups?'On':'Off'"></button>
                   <button type="button" class="bo-info" :class="tip?'on':''" :aria-expanded="tip" aria-label="Info" @click.prevent.stop="tip=!tip">!</button>
                 </div>
-                <div class="bo-hint" x-show="tip">Tries the tickers with the highest (+) or lowest (-) funding rate and 24hr change first, blends the two when both are on, and picks at random when none is selected.</div>
+                <div class="bo-hint" x-show="tip">Enters only tickers from the group with the best blend of size and average correlation, found by correlating each scan's 24 hourly candles.</div>
+              </div>
+              <div x-data="{ tip: false }" x-show="cfg.boGroups" style="margin-top:8px">
+                <div style="display:flex;align-items:center;gap:6px">
+                  <span class="lbl" style="margin:0">Scan tickers</span>
+                  <input type="number" min="10" max="300" step="1" class="bo-in" x-model.number="cfg.boScanN" :disabled="cfgLocked" @change="cfg.boScanN=Math.max(10,Math.min(300,Math.round(+cfg.boScanN||100)));persist()">
+                  <button type="button" class="bo-info" :class="tip?'on':''" :aria-expanded="tip" aria-label="Info" @click.prevent.stop="tip=!tip">!</button>
+                </div>
+                <div class="bo-hint" x-show="tip">How many random tickers get their 24 candles fetched and grouped on each scan.</div>
+              </div>
+              <div x-data="{ tip: false }" x-show="cfg.boGroups" style="margin-top:8px">
+                <div style="display:flex;align-items:center;gap:6px">
+                  <span class="lbl" style="margin:0">Validity hours</span>
+                  <input type="number" min="0" max="168" step="0.5" class="bo-in" x-model.number="cfg.boValidH" :disabled="cfgLocked" @change="cfg.boValidH=_boValidH();persist()">
+                  <button type="button" class="bo-info" :class="tip?'on':''" :aria-expanded="tip" aria-label="Info" @click.prevent.stop="tip=!tip">!</button>
+                </div>
+                <div class="bo-hint" x-show="tip">How long a scan's correlations and inverse correlations are used for entries before the tickers are scanned again (0 = every batch).</div>
               </div>
               <div x-data="{ tip: false }" style="margin-top:8px">
                 <div style="display:flex;align-items:center;gap:6px">
@@ -150,6 +189,14 @@
                 </div>
                 <div class="bo-hint" x-show="tip">An unfilled bundle is cancelled after this many minutes, and a ticker still owed a win is bundled again.</div>
               </div>
+              <div x-data="{ tip: false }" style="margin-top:8px">
+                <div style="display:flex;align-items:center;gap:6px">
+                  <span class="lbl" style="margin:0">Max retries</span>
+                  <input type="number" min="0" max="99" step="1" class="bo-in" x-model.number="cfg.boMaxRetry" :disabled="cfgLocked" @change="cfg.boMaxRetry=_boMaxRetry();persist()">
+                  <button type="button" class="bo-info" :class="tip?'on':''" :aria-expanded="tip" aria-label="Info" @click.prevent.stop="tip=!tip">!</button>
+                </div>
+                <div class="bo-hint" x-show="tip">A ticker that loses or goes the wrong way is bundled again up to this many times, then dropped from the schedule (0 = no retries).</div>
+              </div>
               <div class="bo-live">
                 <div class="bo-lr" x-data="{ tip: false, rt: false }" @pointerenter="if ($event.pointerType === 'mouse') tip = true" @pointerleave="if ($event.pointerType === 'mouse') tip = false" @click="if (($event.pointerType || 'touch') !== 'mouse') tip = !tip">
                   <span class="bo-ttl"><span x-text="_boGlyph()"></span> LIVE</span>
@@ -159,6 +206,34 @@
                   <div class="bo-pop" x-show="tip && !rt" x-text="_boTip(tick)"></div>
                   <div class="bo-pop" x-show="rt" style="z-index:30;white-space:pre-line" x-text="_boRedoTip()"></div>
                 </div>
+                <div class="bo-lr" x-data="{ tip: false }" @pointerenter="if ($event.pointerType === 'mouse') tip = true" @pointerleave="if ($event.pointerType === 'mouse') tip = false" @click="if (($event.pointerType || 'touch') !== 'mouse') tip = !tip">
+                  <span class="bo-cnt" x-text="'⛔ ' + _boFiltTxt(tick)"></span>
+                  <div class="bo-pop" x-show="tip">Tickers graylisted as stablecoins or illiquid against the eligible tickers still remaining.</div>
+                </div>
+              </div>
+              <div class="bo-grp" x-show="cfg.boGroups">
+                <div class="bo-hint" x-text="_boGroupMeta(tick)"></div>
+                <div class="bo-gh"><span>Group</span><span>Tickers</span><span>Avg corr</span><span>Vol corr</span></div>
+                <template x-for="g in _boGroupRows(tick)" :key="g.name">
+                  <div class="bo-gr" :class="g.sel?'sel':''">
+                    <div class="bo-gn" :style="g.n < 2 ? 'cursor:default' : ''" x-data="{ tip: false, pin: false }" @pointerenter="if ($event.pointerType === 'mouse') tip = true" @pointerleave="if ($event.pointerType === 'mouse') tip = false" @click="pin = !pin" @click.outside="pin = false">
+                      <span x-text="g.name"></span>
+                      <div class="bo-pop bo-gpop" x-show="(tip || pin) && g.n > 1" @click.stop x-text="_boGroupTip(g)"></div>
+                    </div>
+                    <span x-text="g.n"></span>
+                    <span x-text="g.avg == null ? '—' : g.avg.toFixed(0) + '%'"></span>
+                    <span x-text="g.vol == null ? '—' : g.vol.toFixed(0) + '%'"></span>
+                  </div>
+                </template>
+              </div>
+              <div class="bo-grp" x-show="cfg.boGroups && _boConRows(tick).length">
+                <div class="bo-gh c2"><span>Inverse</span><span>Corr</span></div>
+                <template x-for="(c, i) in _boConRows(tick)" :key="i + c.label">
+                  <div class="bo-gr c2">
+                    <div class="bo-gc" x-text="c.label"></div>
+                    <span x-text="c.r.toFixed(0) + '%'"></span>
+                  </div>
+                </template>
               </div>
               <div x-data="{ tip: false }">
                 <div class="bo-hint">🪙 Stablecoin filter · always on<button type="button" class="bo-info" :class="tip?'on':''" :aria-expanded="tip" aria-label="Info" @click.prevent.stop="tip=!tip">!</button></div>
@@ -194,6 +269,8 @@
         _boLoaded: false,
         _boBusy: false,
         _boBinWarned: false,
+        _boGroups: null,   // last group scan: { at, sampled, grouped, rows }, not persisted
+        _boCache: null,    // { hr, m }: candle records of the current closed hour
 
         // Plugin symbol (text glyphs, not emoji): snowflake for Winter, fire for Chaser.
         _boGlyph() { return WINTER ? '\u2744\uFE0E' : '\u2668\uFE0E'; },
@@ -207,39 +284,46 @@
           const t = !!this.cfg.boTop, b = !!this.cfg.boBottom;
           return t || b ? { top: t, bottom: b } : { top: !WINTER, bottom: WINTER };
         },
-        // Entry sorting. One end per metric: clicking the lit end turns that metric off, clicking the other end moves it. Both off = random.
-        _boSortSet(k, dir) {
+        // Groups toggle (the entry filter). Off = random tickers.
+        _boGroupsToggle() {
           if (this.cfgLocked) return;
-          this.cfg[k] = this.cfg[k] === dir ? 0 : dir;
+          this.cfg.boGroups = !this.cfg.boGroups;
+          if (!this.cfg.boGroups) { this._boGroups = null; this._boSnapClear(); }
           this.persist();
         },
-        _boSortMode() {
-          const f = this.cfg.boFund === 1 || this.cfg.boFund === -1 ? this.cfg.boFund : 0, g = this.cfg.boChg === 1 || this.cfg.boChg === -1 ? this.cfg.boChg : 0;
-          return f || g ? { fund: f, chg: g } : null;
-        },
-        // Sorts the pool in place, most eligible first: percentile rank per metric (ties averaged, missing = 0), averaged when both metrics are on. The sort is stable, so ties keep the pool's random order.
-        _boOrder(pool, m) {
-          const fs = [];
-          if (m.fund) fs.push(t => { const v = parseFloat(t.fundingRate); return isFinite(v) ? v * m.fund : null; });
-          if (m.chg) fs.push(t => { const v = parseFloat(t.price24hPcnt); return isFinite(v) ? v * m.chg : null; });
-          if (pool.length < 2 || !fs.length) return;
-          const score = new Array(pool.length).fill(0);
-          for (const f of fs) {
-            const vals = pool.map(f), idx = [];
-            vals.forEach((v, i) => { if (v != null) idx.push(i); });
-            idx.sort((a, b) => vals[a] - vals[b]);
-            const k = idx.length;
-            for (let i = 0; i < k;) {
-              let j = i;
-              while (j + 1 < k && vals[idx[j + 1]] === vals[idx[i]]) j++;
-              const r = k > 1 ? ((i + j) / 2) / (k - 1) : 1;
-              for (let q = i; q <= j; q++) score[idx[q]] += r;
-              i = j + 1;
-            }
+        _boTimeout(p, ms) { let h; return Promise.race([p, new Promise((_, rej) => { h = setTimeout(() => rej(new Error('timed out')), ms); })]).finally(() => clearTimeout(h)); },
+        // The last group scan lives in its own storage key (the bot's key + _bo_groups), never in the config, so the config's bank stays small.
+        _boSnapKey() { return (typeof LS_KEY === 'string' ? LS_KEY : (WINTER ? 'pw_v1' : 'pc_v1')) + '_bo_groups'; },
+        _boSnapRead() { try { const o = JSON.parse(localStorage.getItem(this._boSnapKey()) || 'null'); return o && o.v === SNAP_V && Number.isFinite(o.at) && Array.isArray(o.rows) ? o : null; } catch (e) { return null; } },
+        _boSnapWrite(o) { try { const j = JSON.stringify(o); if (j.length < 100000) localStorage.setItem(this._boSnapKey(), j); } catch (e) {} },
+        _boSnapClear() { try { localStorage.removeItem(this._boSnapKey()); } catch (e) {} },
+        _boScanN() { return Math.max(10, Math.min(SCAN_MAX, Math.round(Number(this.cfg.boScanN)) || 100)); },
+        // Greek letters in order, then Alpha 2, Beta 2... once they run out.
+        _boGreek(k) { return GREEK[k % GREEK.length] + (k >= GREEK.length ? ' ' + (Math.floor(k / GREEK.length) + 1) : ''); },
+        // Counter: tickers graylisted as stablecoins / illiquid against the eligible ones left (the batch's own universe: USDT pairs, no big caps, no bans).
+        _boFiltTxt(_t) {
+          const c = this.cfg, mega = new Set(Array.isArray(c.megacapExclude) ? c.megacapExclude : []), now = Date.now();
+          let bad = 0, ok = 0;
+          for (const t of (this._lastAllTickers || [])) {
+            const s = t && t.symbol;
+            if (!s || !s.endsWith('USDT') || mega.has(s) || !(parseFloat(t.lastPrice || 0) > 0) || this._isSymbolBanned?.(s)) continue;
+            if (c.boGray && s in c.boGray && now - c.boGray[s] < GRAY_MS) bad++; else ok++;
           }
-          const ord = pool.map((t, i) => ({ t, s: score[i] / fs.length }));
-          ord.sort((a, b) => b.s - a.s);
-          ord.forEach((o, i) => { pool[i] = o.t; });
+          return bad + ' filtered / ' + ok + ' remaining';
+        },
+        _boGroupRows(_t) { return (this._boGroups && this._boGroups.rows) || []; },
+        _boConRows(_t) { return (this._boGroups && this._boGroups.con) || []; },
+        _boGroupMeta(_t) {
+          const g = this._boGroups;
+          if (!g) return 'No scan yet.';
+          const f = ms => { const d = new Date(ms), day = d.toDateString() === new Date().toDateString() ? '' : String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') + ' '; return day + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
+          const until = g.at + this._boValidMs(), tail = !this._boValidMs() ? 'scanned every batch' : Date.now() >= until ? 'expired ' + f(until) : 'valid until ' + f(until);
+          return g.grouped + ' of ' + g.sampled + ' scanned tickers grouped, ' + f(g.at) + ', ' + tail;
+        },
+        // Hover text of a group: each ticker with how much it correlates with the rest of the group, strongest first.
+        _boGroupTip(g) {
+          const lines = (g.mem || []).map(m => m.sym.replace(/USDT$/, '') + ' \u2014 ' + (m.r == null ? 'alone' : m.r.toFixed(0) + '%' + (m.v == null ? '' : ' \u00b7 vol ' + m.v.toFixed(0) + '%')));
+          return g.name + ' \u2014 correlation with the rest of the group (price \u00b7 volume):\n' + lines.join('\n');
         },
         // Edge buttons: at least one stays on. Clicking the only one that is on does nothing.
         _boEdgeSet(side) {
@@ -249,6 +333,18 @@
           this.cfg[k] = !this.cfg[k];
           this.persist();
         },
+        // Max retries, 0-99, default 2.
+        _boMaxRetry() { const raw = this.cfg.boMaxRetry, v = raw === '' || raw == null ? NaN : Number(raw); return Number.isFinite(v) ? Math.max(0, Math.min(99, Math.round(v))) : 2; },
+        // A ticker that has failed (losses + wrong-way cancels) more often than Max retries allows is dropped from the schedule. True when it was dropped.
+        _boCapRetries(sym) {
+          const r = this.cfg.boRedo && this.cfg.boRedo[sym];
+          if (!r) return false;
+          const f = (r.n || 0) + (r.w || 0), max = this._boMaxRetry();
+          if (f <= max) return false;
+          delete this.cfg.boRedo[sym];
+          this.log(`[BO] ${this._boGlyph()} ${sym}: gave up after ${max} retr${max === 1 ? 'y' : 'ies'} (${f} failure${f === 1 ? '' : 's'}) — no more bundles scheduled`, 'info');
+          return true;
+        },
         // A single-edge cond. that the host cancels at its worst case (one average move the other way): the ticker goes for another bundle.
         _boWrongWay(o) {
           const c = this.cfg, sym = o.symbol;
@@ -256,7 +352,8 @@
           if (!c.boRedo || typeof c.boRedo !== 'object' || Array.isArray(c.boRedo)) c.boRedo = {};
           const prev = c.boRedo[sym], w = (prev?.w || 0) + 1;
           c.boRedo[sym] = { ...prev, n: prev?.n || 0, w, t: Date.now() };
-          this.log(`[BO] ${this._boGlyph()} ${sym}: went the other way before the ${o.kind || 'single'} cond. filled — scheduled for another bundle (wrong way ${w})`, 'info');
+          if (this._boCapRetries(sym)) this.log(`[BO] ${this._boGlyph()} ${sym}: went the other way before the ${o.kind || 'single'} cond. filled (wrong way ${w})`, 'info');
+          else this.log(`[BO] ${this._boGlyph()} ${sym}: went the other way before the ${o.kind || 'single'} cond. filled — scheduled for another bundle (wrong way ${w})`, 'info');
           this.persist();
         },
         _boTip(_t) {
@@ -271,15 +368,17 @@
           return 'Scheduled after a loss or a wrong-way move, with the new bundles each has had:\n' + e.map(([sym, r]) => sym + ' \u2014 ' + ((r && r.b) || 0)).join('\n');
         },
 
-        // Last 24 closed 1hr candles, newest first from the exchange; the forming candle is dropped. Null when the ticker has fewer than 24.
+        // Last 24 closed 1hr candles, newest first from the exchange; the forming candle is dropped. Null when the ticker has fewer than 24 or has a missing hour.
         async _boCandles(sym) {
           const url = `${this.base}/v5/market/kline?category=linear&symbol=${sym}&interval=60&limit=${CANDLES + 1}`;
           const r = await (typeof this._qFetch === 'function' ? this._qFetch(url) : fetch(url));
           const list = (await r.json())?.result?.list;
           if (!Array.isArray(list)) return null;
-          const now = Date.now();
+          const now = Date.now(), latest = Math.floor(now / HOUR_MS) * HOUR_MS - HOUR_MS;
           const closed = list.filter(c => Number(c[0]) + HOUR_MS <= now).slice(0, CANDLES);
-          return closed.length === CANDLES ? closed : null;
+          if (closed.length !== CANDLES) return null;
+          for (let i = 0; i < CANDLES; i++) if (Number(closed[i][0]) !== latest - i * HOUR_MS) return null; // the same 24 hours for every ticker, or correlations would compare different hours
+          return closed;
         },
 
         // Top / bottom moves, %: green candles (close above open) give the top move, the mean of (high - open) / open; red candles (close below open) give the bottom move,
@@ -314,9 +413,9 @@
           } catch (e) { return null; }
         },
 
-        _boGrayAdd(sym, why) {
+        _boGrayAdd(sym, why, quiet) {
           this.cfg.boGray[sym] = Date.now();
-          this.log(`[BO] ⛔ ${sym}: ${why} — graylisted for a week`, 'info');
+          if (!quiet) this.log(`[BO] ⛔ ${sym}: ${why} — graylisted for a week`, 'info');
         },
 
         // Leverage the host will open with: Winter resolves it per ticker, Chaser uses the config value. TP / SL are ROI %, i.e. price move % x leverage.
@@ -329,18 +428,216 @@
           return this.cfg.leverage > 0 ? this.cfg.leverage : 1;
         },
 
-        // Everything before a bundle: candles, top / bottom moves, filters, fresh price, leverage. Null when the ticker is skipped.
-        async _boPrep(sym, t) {
+        // Candle record of the current closed hour, cached so a ticker is fetched once an hour however often it is scanned or placed:
+        // the candles, top / bottom moves, 24h span, and the 24 candle moves standardised for correlation. { ok: false, why } when the ticker cannot be used.
+        async _boRec(sym) {
+          const hr = Math.floor(Date.now() / HOUR_MS);
+          if (!this._boCache || this._boCache.hr !== hr) this._boCache = { hr, m: new Map() };
+          const hit = this._boCache.m.get(sym);
+          if (hit) return hit;
           const candles = await this._boCandles(sym);
-          if (!candles) { this.log(`[BO] ${sym}: fewer than ${CANDLES} closed 1hr candles — skipped`, 'info'); return null; }
-          const mv = this._boMoves(candles);
-          if (!mv) { this.log(`[BO] ${sym}: no green or no red candle among the last ${CANDLES} (or unreadable data) — skipped`, 'info'); return null; }
-          const span = this._boSpan(candles);
-          if (span < MIN_SPAN_PCT) { this._boGrayAdd(sym, `stablecoin filter, ${span.toFixed(2)}% span over ${CANDLES}h`); return null; }
+          let rec;
+          if (!candles) rec = { ok: false, why: `fewer than ${CANDLES} closed 1hr candles (or a missing hour)` };
+          else {
+            const mv = this._boMoves(candles);
+            rec = mv ? { ok: true, candles, mv, span: this._boSpan(candles), z: this._boZ(candles), zv: this._boZV(candles) } : { ok: false, why: `no green or no red candle among the last ${CANDLES} (or unreadable data)` };
+          }
+          if (rec.ok || Date.now() % HOUR_MS > 120000) this._boCache.m.set(sym, rec); // a miss in the first two minutes of an hour may just be a late candle, so it is not remembered
+          return rec;
+        },
+
+        // The 24 candle moves (close against open, %) standardised to mean 0 and spread 1, so the dot product of two tickers over 24 is their correlation. Null when flat or unreadable.
+        _boZ(candles) {
+          const r = candles.map(c => { const o = parseFloat(c[1]), cl = parseFloat(c[4]); return o > 0 && cl > 0 ? (cl - o) / o : NaN; });
+          if (r.some(x => !isFinite(x))) return null;
+          const m = r.reduce((a, b) => a + b, 0) / r.length;
+          const sd = Math.sqrt(r.reduce((a, b) => a + (b - m) * (b - m), 0) / r.length);
+          return sd > 0 ? r.map(x => (x - m) / sd) : null;
+        },
+
+        // The 23 hour-to-hour volume changes (log of each hour's turnover over the hour before it, newest first like the candles), standardised like _boZ. Null when there is no volume, or it is flat.
+        _boZV(candles) {
+          const v = candles.map(c => { const t = parseFloat(c[6]); return t >= 0 ? t : parseFloat(c[5]); });
+          if (v.some(x => !isFinite(x) || x < 0)) return null;
+          const mean = v.reduce((a, b) => a + b, 0) / v.length;
+          if (!(mean > 0)) return null;
+          const eps = mean * 0.01, r = []; // a little padding, so an empty hour does not blow the ratio up
+          for (let i = 0; i < v.length - 1; i++) r.push(Math.log((v[i] + eps) / (v[i + 1] + eps)));
+          const m = r.reduce((a, b) => a + b, 0) / r.length, sd = Math.sqrt(r.reduce((a, b) => a + (b - m) * (b - m), 0) / r.length);
+          return sd > 0 ? r.map(x => (x - m) / sd) : null;
+        },
+
+        // Stablecoin and illiquidity filters. Returns 'stable' or 'illiq' when the ticker fails (it is graylisted), else null.
+        async _boScreen(sym, rec, quiet) {
+          if (rec.span < MIN_SPAN_PCT) { this._boGrayAdd(sym, `stablecoin filter, ${rec.span.toFixed(2)}% span over ${CANDLES}h`, quiet); return 'stable'; }
           const white = Date.now() - (this.cfg.boWhite[sym] || 0) < GRAY_MS;
           const gap = white ? 0 : await this._boTradeGap(sym);
-          if (gap != null && gap > MAX_GAP_MS) { this._boGrayAdd(sym, `illiquidity filter, last 3 trades ${isFinite(gap) ? (gap / 1000).toFixed(1) + 's' : 'not found'} apart`); return null; }
+          if (gap != null && gap > MAX_GAP_MS) { this._boGrayAdd(sym, `illiquidity filter, last 3 trades ${isFinite(gap) ? (gap / 1000).toFixed(1) + 's' : 'not found'} apart`, quiet); return 'illiq'; }
           if (gap != null && !white) this.cfg.boWhite[sym] = Date.now();
+          return null;
+        },
+
+        // Sorts standardised series Z into groups. Seeding: the ticker with the most alike (correlation >= 50%) tickers left takes them all as a group, repeated until none are left.
+        // Then the rule: a ticker that correlates under 50% with more than half of the other members of its group moves to the group it fits best (where it and the group's members all stay within the rule),
+        // or starts a group of its own; lone tickers then look for a group again. Returns groups in the order they formed: { idx, per (each member's mean correlation with the rest), avg (mean of all pairs) }.
+        _boCluster(Z, V) {
+          const n = Z.length, TH = CORR_MIN;
+          if (!n) return { groups: [], con: { g: [], t: [] } };
+          const R = Array.from({ length: n }, () => new Float64Array(n));
+          for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+            let sum = 0; const a = Z[i], b = Z[j];
+            for (let k = 0; k < CANDLES; k++) sum += a[k] * b[k];
+            R[i][j] = R[j][i] = sum / CANDLES;
+          }
+          const gid = new Int32Array(n).fill(-1), groups = [], left = new Set(Array.from({ length: n }, (_, i) => i));
+          while (left.size) {
+            let seed = -1, best = -1;
+            for (const i of left) { let d = 0; for (const j of left) if (j !== i && R[i][j] >= TH) d++; if (d > best) { best = d; seed = i; } }
+            const g = new Set([seed]); left.delete(seed);
+            for (const j of [...left]) if (R[seed][j] >= TH) { g.add(j); left.delete(j); }
+            groups.push(g);
+            for (const i of g) gid[i] = groups.length - 1;
+          }
+          const below = (i, g) => { let m = 0, b = 0; for (const j of g) { if (j === i) continue; m++; if (R[i][j] < TH) b++; } return [m, b]; };
+          const isBad = (i, g) => { const [m, b] = below(i, g); return m > 0 && b * 2 > m; };
+          const move = (i, k) => {
+            groups[gid[i]].delete(i);
+            if (k < 0) { groups.push(new Set()); k = groups.length - 1; }
+            groups[k].add(i); gid[i] = k;
+          };
+          // Best other group for i: it fits there and nobody already there falls out of the rule because of it. -1 when none.
+          const home = i => {
+            let bg = -1, bs = -Infinity;
+            groups.forEach((g, k) => {
+              if (k === gid[i] || !g.size) return;
+              let m = 0, b = 0, sum = 0;
+              for (const j of g) { m++; sum += R[i][j]; if (R[i][j] < TH) b++; }
+              if (b * 2 > m) return;
+              for (const j of g) { const [mj, bj] = below(j, g); if ((bj + (R[i][j] < TH ? 1 : 0)) * 2 > mj + 1) return; }
+              if (sum / m > bs) { bs = sum / m; bg = k; }
+            });
+            return bg;
+          };
+          for (let pass = 0; pass < 20; pass++) {
+            const viol = [];
+            for (const g of groups) for (const i of g) if (isBad(i, g)) { const [m, b] = below(i, g); viol.push([i, b / m]); }
+            if (!viol.length) break;
+            viol.sort((a, b) => b[1] - a[1]); // the worst fit moves first
+            for (const [i] of viol) { if (isBad(i, groups[gid[i]])) move(i, home(i)); }
+          }
+          for (let guard = 0; guard < n + 5; guard++) { // settle: whoever still breaks the rule goes alone, and a lone ticker cannot break it
+            let any = false;
+            for (const g of [...groups]) for (const i of [...g]) if (g.has(i) && isBad(i, g)) { move(i, -1); any = true; }
+            if (!any) break;
+          }
+          for (let pass = 0; pass < 5; pass++) { // lone tickers look for a group again
+            let any = false;
+            for (let i = 0; i < n; i++) { if (groups[gid[i]].size !== 1) continue; const k = home(i); if (k >= 0) { move(i, k); any = true; } }
+            if (!any) break;
+          }
+          const fin = groups.filter(g => g.size), gi = new Int32Array(n);
+          fin.forEach((g, k) => { for (const i of g) gi[i] = k; });
+          // Inverse (con): ticker pairs at or below CON_MAX, and group pairs whose cross-pair correlations average at or below it.
+          const S = fin.map(() => new Float64Array(fin.length)), C = fin.map(() => new Int32Array(fin.length)), tp = [];
+          for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+            const r = R[i][j], a = gi[i], b = gi[j];
+            if (a !== b) { const lo = Math.min(a, b), hi = Math.max(a, b); S[lo][hi] += r; C[lo][hi]++; }
+            if (r <= CON_MAX) tp.push([i, j, r, a, b]);
+          }
+          const gp = [];
+          for (let a = 0; a < fin.length; a++) for (let b = a + 1; b < fin.length; b++) if (C[a][b] && S[a][b] / C[a][b] <= CON_MAX) gp.push([a, b, S[a][b] / C[a][b]]);
+          tp.sort((x, y) => x[2] - y[2]);
+          // Volume correlation of two tickers (null when either has no volume series); only asked for pairs inside a group.
+          const vc = (i, j) => {
+            const a = V && V[i], b = V && V[j];
+            if (!a || !b) return null;
+            let sum = 0;
+            for (let k = 0; k < a.length; k++) sum += a[k] * b[k];
+            return sum / a.length;
+          };
+          const out = fin.map(g => {
+            const idx = [...g];
+            const per = idx.map(i => { let sum = 0, m = 0; for (const j of idx) if (j !== i) { sum += R[i][j]; m++; } return m ? sum / m : null; });
+            let tot = 0, cnt = 0;
+            for (let a = 0; a < idx.length; a++) for (let b = a + 1; b < idx.length; b++) { tot += R[idx[a]][idx[b]]; cnt++; }
+            const vper = idx.map(i => { let sum = 0, m = 0; for (const j of idx) if (j !== i) { const x = vc(i, j); if (x != null) { sum += x; m++; } } return m ? sum / m : null; });
+            let vt = 0, vn = 0;
+            for (let a = 0; a < idx.length; a++) for (let b = a + 1; b < idx.length; b++) { const x = vc(idx[a], idx[b]); if (x != null) { vt += x; vn++; } }
+            return { idx, per, avg: cnt ? tot / cnt : null, vper, vavg: vn ? vt / vn : null };
+          });
+          return { groups: out, con: { g: gp, t: tp.slice(0, 300) } };
+        },
+
+        // Groups of two or more, best first: a third each for their size (against the largest group), strength (against the strongest) and volume correlation (against the highest), size breaking ties.
+        _boRank(rows) {
+          const multi = rows.filter(g => g.n >= 2);
+          if (!multi.length) return [];
+          const maxN = Math.max(...multi.map(g => g.n)), maxS = Math.max(...multi.map(g => g.str ?? g.avg ?? 0)), maxV = Math.max(...multi.map(g => g.vol ?? 0));
+          const sc = g => (g.n / maxN + (maxS > 0 ? Math.max(0, g.str ?? g.avg ?? 0) / maxS : 0) + (maxV > 0 ? Math.max(0, g.vol ?? 0) / maxV : 0)) / 3; // a third each
+          return [...multi].sort((a, b) => sc(b) - sc(a) || b.n - a.n);
+        },
+        // Entry order from the saved scan: the ranked groups, most linked tickers first inside each, keeping only tickers still in the pool (not taken, scheduled, filtered or banned).
+        _boGroupOrder(pool) {
+          const g = this._boGroups;
+          if (!g) return [];
+          const by = new Map(pool.map(t => [t.symbol, t])), out = [];
+          for (const gr of this._boRank(g.rows)) for (const m of gr.mem) { const t = by.get(m.sym); if (t) out.push(t); }
+          return out;
+        },
+        // Validity hours, 0-168, default 4. A scan is valid until its time plus this; 0 = it is never valid, so every batch scans.
+        _boValidH() { const raw = this.cfg.boValidH, v = raw === '' || raw == null ? NaN : Number(raw); return Number.isFinite(v) ? Math.max(0, Math.min(168, Math.round(v * 100) / 100)) : 4; },
+        _boValidMs() { return this._boValidH() * 3600000; },
+        _boGroupFresh() { return !!this._boGroups && Date.now() - this._boGroups.at < this._boValidMs(); },
+
+        // One group scan: a random sample of the pool gets its candles read and the two filters, the rest is grouped and named, and the entry order is returned:
+        // groups of two or more ranked by size, strength and volume correlation (see _boRank), most linked tickers first inside each. Lone tickers are never entered.
+        async _boGroupScan(pool) {
+          const sample = pool.slice(0, this._boScanN()), cnt = { stable: 0, illiq: 0, skip: 0 }, items = [];
+          for (let i = 0; i < sample.length; i += SCAN_CONC) {
+            await Promise.all(sample.slice(i, i + SCAN_CONC).map(async t => {
+              try {
+                const rec = await this._boTimeout(this._boRec(t.symbol), 20000);
+                if (!rec.ok || !rec.z) { cnt.skip++; return; }
+                const bad = await this._boTimeout(this._boScreen(t.symbol, rec, true), 20000);
+                if (bad === 'stable') cnt.stable++; else if (bad === 'illiq') cnt.illiq++; else items.push({ t, z: rec.z, zv: rec.zv });
+              } catch (e) { cnt.skip++; }
+            }));
+          }
+          let rows = []; let gk = 0; // a ticker alone shows its symbol and takes no Greek letter
+          const cl = this._boCluster(items.map(x => x.z), items.map(x => x.zv));
+          cl.groups.forEach(g => rows.push({
+            name: g.idx.length > 1 ? this._boGreek(gk++) : items[g.idx[0]].t.symbol.replace(/USDT$/, ''), n: g.idx.length, avg: g.avg == null ? null : g.avg * 100, vol: g.vavg == null ? null : g.vavg * 100,
+            mem: g.idx.map((ix, q) => ({ sym: items[ix].t.symbol, r: g.per[q] == null ? null : g.per[q] * 100, v: g.vper[q] == null ? null : g.vper[q] * 100 })).sort((a, b) => (b.r ?? -Infinity) - (a.r ?? -Infinity)),
+          }));
+          // Inverse (con) links, strongest first. Two lone tickers show once, as a ticker pair.
+          const sy = i => items[i].t.symbol.replace(/USDT$/, ''), con = [];
+          for (const [a, b, m] of cl.con.g) if (rows[a].n > 1 || rows[b].n > 1) con.push({ label: rows[a].name + ' con ' + rows[b].name, r: m * 100 });
+          const linked = new Set(cl.con.g.map(([a, b]) => a + ',' + b)); // a ticker pair a group link already covers is not listed again
+          for (const [i, j, r, a, b] of cl.con.t) {
+            if ((rows[a].n > 1 || rows[b].n > 1) && linked.has(Math.min(a, b) + ',' + Math.max(a, b))) continue;
+            con.push({ label: sy(i) + ' con ' + sy(j), r: r * 100 });
+          }
+          con.sort((x, y) => x.r - y.r); con.length = Math.min(con.length, 12);
+          // A group's strength: its average correlation or its strongest con link, whichever is greater.
+          for (const g of rows) g.str = Math.max(0, g.avg ?? 0);
+          for (const [a, b, m] of cl.con.g) { rows[a].str = Math.max(rows[a].str, -m * 100); rows[b].str = Math.max(rows[b].str, -m * 100); }
+          const top = this._boRank(rows)[0];
+          if (top) top.sel = true; // the group entries come from first
+          const inGroups = rows.reduce((a, g) => a + (g.n > 1 ? g.n : 0), 0);
+          rows = rows.filter(g => g.n >= 2); // a correlation takes two or more tickers, so a ticker that fits no group is not listed
+          rows.sort((a, b) => (b.avg ?? -Infinity) - (a.avg ?? -Infinity) || b.n - a.n); // strongest correlation first
+          this._boGroups = { v: SNAP_V, at: Date.now(), sampled: sample.length, grouped: inGroups, rows, con };
+          this._boSnapWrite(this._boGroups); // its own storage key, never the config
+          const best = rows.find(g => g.sel);
+          this.log(`[BO] ${this._boGlyph()} Groups — ${sample.length} scanned: ${cnt.stable + cnt.illiq} filtered (${cnt.stable} stablecoin, ${cnt.illiq} illiquid), ${cnt.skip} unusable, ${inGroups} grouped into ${rows.length} group${rows.length === 1 ? '' : 's'}, ${items.length - inGroups} fit none${con.length ? `, ${con.length} inverse link${con.length === 1 ? '' : 's'}` : ''}${best ? `, entering from ${best.name} first` : ', no group of two or more, nothing to enter'}`, 'info');
+          return this._boGroupOrder(pool);
+        },
+
+        // Everything before a bundle: candles, top / bottom moves, filters, fresh price, leverage. Null when the ticker is skipped.
+        async _boPrep(sym, t) {
+          const rec = await this._boRec(sym);
+          if (!rec.ok) { this.log(`[BO] ${sym}: ${rec.why} — skipped`, 'info'); return null; }
+          if (await this._boScreen(sym, rec)) return null;
           let price = parseFloat(t?.lastPrice || 0);
           try {
             const r = await fetch(`${this.base}/v5/market/tickers?category=linear&symbol=${sym}`);
@@ -350,7 +647,7 @@
           if (!(price > 0)) return null;
           const lev = await this._boLev(sym);
           if (!lev) return null;
-          return { mv, price, lev, candles };
+          return { mv: rec.mv, price, lev, candles: rec.candles };
         },
 
         // The bundle: a cond. ABOVE the price at one average top move and a cond. BELOW it at one average bottom move, as ONE host bundle ('bo': one slot, the first fill cancels the other).
@@ -398,7 +695,8 @@
             } else {
               const n = (prev?.n || 0) + 1;
               c.boRedo[sym] = { ...prev, n, t: Date.now() };
-              this.log(`[BO] ${this._boGlyph()} ${sym}: closed at a loss [${t.reason}] — scheduled for another bundle (loss ${n})`, 'info');
+              if (this._boCapRetries(sym)) this.log(`[BO] ${this._boGlyph()} ${sym}: closed at a loss [${t.reason}] (loss ${n})`, 'info');
+              else this.log(`[BO] ${this._boGlyph()} ${sym}: closed at a loss [${t.reason}] — scheduled for another bundle (loss ${n})`, 'info');
             }
           }
           c.boClosedMark = top;
@@ -452,23 +750,8 @@
             await this._boSync();
             await this._boGuard();
             this._boSettle();
-            if (this._boAtCap()) return; // max positions: no new bundles
-            const hostFree = (c.maxCond ?? 30) - (typeof this._condSlots === 'function' ? this._condSlots() : 0);
-            const free = Math.min(this._boMax() - this._boPend(), hostFree); // own limit and the host's cond. slots
-            if (free <= 0) return;
-
             const taken = new Set([...(this.positions || []).map(p => p.symbol), ...(this.condOrders || []).map(o => o.symbol)]);
             const tk = sym => (this._lastAllTickers || []).find(x => x.symbol === sym);
-            let placed = 0, retried = 0;
-
-            // Scheduled tickers first. A failed read leaves the ticker scheduled; a filter failure or a ban drops it.
-            for (const sym of Object.keys(c.boRedo || {})) {
-              if (placed >= free) break;
-              if (taken.has(sym)) continue;
-              if (sym in c.boGray || this._isSymbolBanned?.(sym)) { delete c.boRedo[sym]; this.log(`[BO] ${sym}: dropped from the retry schedule — ${sym in c.boGray ? 'graylisted' : 'banned'}`, 'info'); continue; }
-              try { if (await this._boPlace(sym, tk(sym), (c.boRedo[sym].n || 0) + (c.boRedo[sym].w || 0) + 1)) { c.boRedo[sym].b = (c.boRedo[sym].b || 0) + 1; placed++; retried++; taken.add(sym); } }
-              catch (e) { this.log(`[BO] ${sym} error: ${e.message}`, 'warn'); }
-            }
 
             const now = Date.now();
             for (const m of [c.boGray, c.boWhite]) for (const k of Object.keys(m)) if (now - m[k] >= GRAY_MS) delete m[k];
@@ -477,26 +760,43 @@
               && !mega.has(t.symbol) && !(t.symbol in c.boGray) && parseFloat(t.lastPrice || 0) > 0 && !this._isSymbolBanned?.(t.symbol));
             for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
 
-            const sortMode = this._boSortMode();
-            if (sortMode) {
-              this._boCool = this._boCool || {};
-              for (const k of Object.keys(this._boCool)) if (now - this._boCool[k] >= COOL_MS) delete this._boCool[k];
-              pool = pool.filter(t => !(t.symbol in this._boCool));
-              this._boOrder(pool, sortMode);
+            // Groups on: scan a random sample, group it, and enter from the best group first. Off: random tickers, as before.
+            // The saved scan is used while it is valid (Validity hours); an expired one is scanned again even when nothing can be placed, so the table stays current.
+            let order = pool, scanned = false;
+            if (c.boGroups) {
+              if (this._boGroupFresh()) order = this._boGroupOrder(pool);
+              else { order = await this._boGroupScan(pool); scanned = true; this.persist(); } // the scan may graylist / whitelist tickers
             }
-            const sortTxt = sortMode ? [sortMode.fund ? (sortMode.fund > 0 ? '+' : '-') + 'fund' : '', sortMode.chg ? (sortMode.chg > 0 ? '+' : '-') + '24h' : ''].filter(Boolean).join(' ') : '';
 
+            if (this._boAtCap()) return; // max positions: no new bundles
+            const hostFree = (c.maxCond ?? 30) - (typeof this._condSlots === 'function' ? this._condSlots() : 0);
+            const free = Math.min(this._boMax() - this._boPend(), hostFree); // own limit and the host's cond. slots
+            if (free <= 0) return;
+
+            let placed = 0, retried = 0;
+
+            // Scheduled tickers first. A failed read leaves the ticker scheduled; a filter failure or a ban drops it.
+            for (const sym of Object.keys(c.boRedo || {})) {
+              if (placed >= free) break;
+              if (this._boCapRetries(sym)) continue; // Max retries may have been lowered since
+              if (taken.has(sym)) continue;
+              if (sym in c.boGray || this._isSymbolBanned?.(sym)) { delete c.boRedo[sym]; this.log(`[BO] ${sym}: dropped from the retry schedule — ${sym in c.boGray ? 'graylisted' : 'banned'}`, 'info'); continue; }
+              try { if (await this._boPlace(sym, tk(sym), (c.boRedo[sym].n || 0) + (c.boRedo[sym].w || 0) + 1)) { c.boRedo[sym].b = (c.boRedo[sym].b || 0) + 1; placed++; retried++; taken.add(sym); } }
+              catch (e) { this.log(`[BO] ${sym} error: ${e.message}`, 'warn'); }
+            }
+
+            if (c.boGroups && !scanned && !order.length && placed < free) { order = await this._boGroupScan(pool); this.persist(); } // a valid scan with nothing left to enter is scanned again
             const maxTry = (free - placed) * 3; // a few spare picks for tickers that fail (new listings, filters, refused orders)
             let tries = 0;
-            for (const t of pool) {
+            for (const t of order) {
               if (placed >= free || tries >= maxTry) break;
               tries++;
               let ok = false;
               try { ok = await this._boPlace(t.symbol, t, 1); }
               catch (e) { this.log(`[BO] ${t.symbol} error: ${e.message}`, 'warn'); }
-              if (ok) placed++; else if (sortMode) this._boCool[t.symbol] = Date.now();
+              if (ok) placed++;
             }
-            this.log(`[BO] ${this._boGlyph()} Batch — ${placed}/${free} bundle${free === 1 ? '' : 's'} placed${retried ? ` (${retried} retr${retried === 1 ? 'y' : 'ies'})` : ''}${sortTxt ? `, sorted ${sortTxt}` : ''}`, 'info');
+            this.log(`[BO] ${this._boGlyph()} Batch — ${placed}/${free} bundle${free === 1 ? '' : 's'} placed${retried ? ` (${retried} retr${retried === 1 ? 'y' : 'ies'})` : ''}${c.boGroups ? ', from groups' : ''}`, 'info');
             this.persist();
           } finally { this._boBusy = false; }
         },
@@ -516,19 +816,20 @@
           for (const [k, v] of Object.entries(BO_DEFAULT_CFG)) {
             if (this.cfg[k] === undefined) this.cfg[k] = Array.isArray(v) ? [...v] : (v && typeof v === 'object' ? { ...v } : v);
           }
-          // Entry sorting: Chaser -Fund +24h, Winter +Fund -24h, unless the user has already chosen.
-          if (![-1, 0, 1].includes(this.cfg.boFund)) this.cfg.boFund = WINTER ? 1 : -1;
-          if (![-1, 0, 1].includes(this.cfg.boChg)) this.cfg.boChg = WINTER ? -1 : 1;
           // Edges: Chaser Top only, Winter Bottom only, unless the user has already chosen.
           if (typeof this.cfg.boTop !== 'boolean') this.cfg.boTop = !WINTER;
           if (typeof this.cfg.boBottom !== 'boolean') this.cfg.boBottom = WINTER;
           if (!this.cfg.boTop && !this.cfg.boBottom) { this.cfg.boTop = !WINTER; this.cfg.boBottom = WINTER; }
+          // Group table: restored from its own storage key. A copy that 1.32.4 left in the config is moved over, then removed from the config.
+          if (this.cfg.boGroupSnap && !this._boSnapRead()) this._boSnapWrite(this.cfg.boGroupSnap);
+          delete this.cfg.boGroupSnap;
+          if (this.cfg.boGroups) this._boGroups = this._boSnapRead();
           for (const k of ['boGray', 'boWhite', 'boRedo']) if (!this.cfg[k] || typeof this.cfg[k] !== 'object' || Array.isArray(this.cfg[k])) this.cfg[k] = {};
           if (!this.cfg.boClosedMark) this.cfg.boClosedMark = Date.now(); // trades closed before this version are not settled
-          // Retired settings and stores (scoring, watch lists, hypotheticals, flow, auto-switch, tally, retry queue, Both / On break / Funding / Cull, volume watch and break counter).
+          // Retired settings and stores (scoring, watch lists, hypotheticals, flow, auto-switch, tally, retry queue, Both / On break / Funding / Cull, volume watch, break counter and Sort).
           for (const k of ['boFlowOn', 'boCritOn', 'boCritF', 'boCritS', 'boCritL', 'boCritI', 'boGate', 'boSamples', 'boWatchMax', 'boStepX', 'boCells', 'boCellOf', 'boW1', 'boW2', 'boHypo',
             'boEdges', 'boLog', 'boInval', 'boRetry', 'boAuto', 'boAutoPct', 'boAutoTicker', 'boTickLatch', 'boFlowUp', 'boFlowDown', 'boMult', 'boEntry', 'boFlow', 'boTrack', 'boPushMax', 'boFlowEnabled', 'boFundW', 'boSkewW', 'boTgtMin', 'boTgtMax', 'boPeakCloser', 'boBottomCloser', 'boVol', 'boVolClose', 'boPairs', 'boFar', 'boDR', 'boRevert', 'boDecide', 'boTypes', 'boFlip', 'boNullify', 'boNullHrs', 'boCandlePref',
-            'boBoth', 'boCont', 'boWhip', 'boFundHigh', 'boFundLow', 'boFundHi', 'boFundLo', 'boFundCull', 'boPollSec', 'boWinH', 'boBreaks', 'boWatch', 'boMaxWatch']) delete this.cfg[k];
+            'boFund', 'boChg', 'boBoth', 'boCont', 'boWhip', 'boFundHigh', 'boFundLow', 'boFundHi', 'boFundLo', 'boFundCull', 'boPollSec', 'boWinH', 'boBreaks', 'boWatch', 'boMaxWatch']) delete this.cfg[k];
         },
 
         // A single-edge Breakout cond. cancelled at its worst case (the ticker went the other way first) schedules its ticker for another bundle.

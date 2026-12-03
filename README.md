@@ -120,7 +120,7 @@ The stats panel shows session-level metrics since the page was last loaded or st
 
 ### Actions Dropdown
 
-- **Export** — Downloads current bot state (config, positions, closed trades, ban list) as a `.json` file. Breakout's state (`boRedo`, `boClosedMark`, `boGray`, `boWhite`, plus its `boEnabled`, `boTop`, `boBottom`, `boFund`, `boChg`, `boMaxBundles` and `boLifeMins` settings; pending bundles and single conds. are in `condOrders`) sits in the config and travels with it.
+- **Export** — Downloads current bot state (config, positions, closed trades, ban list) as a `.json` file. Breakout's state (`boRedo`, `boClosedMark`, `boGray`, `boWhite`, plus its `boEnabled`, `boTop`, `boBottom`, `boGroups`, `boScanN`, `boValidH`, `boMaxRetry`, `boMaxBundles` and `boLifeMins` settings; pending bundles and single conds. are in `condOrders`) sits in the config and travels with it.
 - **Import** — Restores state from a previously exported `.json` file: config fields merge field by field and positions are replaced wholesale. A 5s debounce prevents accidental double-imports, and config keys that no longer belong to a loaded feature are dropped. ([more](#general-details))
 - **Clear Closed Trades** — Wipes the closed trades list, resets session stats, and clears the 6hr drawdown/gains-lock rolling PnL windows. Open positions are unaffected.
 - **Clear All** — Full reset. All positions, trades, stats, and config are wiped (config reverts to defaults).
@@ -166,11 +166,11 @@ Pending orders are listed under **Cond. Orders** in the market column, below Ope
 
 ## Breakout Plugin
 
-Breakout is the proactive plugin, and it makes no prediction. Each batch it picks tickers and puts a cond. entry on each: one **above** the price at the ticker's average **top move**, one **below** it at its average **bottom move**, or both (green candles, how far above their open they ran; red candles, how far below their open). The **Top** and **Bottom** buttons choose the edges: **PseudoChaser defaults to Top only and PseudoWinter to Bottom only**, and with both on the two conds form a **bundle**. Tickers are tried in the **Entry sorting** order (funding rate and 24hr change, highest or lowest first, or random with none selected). The cond. stands for **Order life**, the order that fills opens a normal position on the bot's side, and TP and SL come from the same two averages. A ticker is scheduled for **another cond.** when a Breakout position **closes at a loss**, or when, with one edge on, the ticker moves one average move the other way before its cond. fills, and it keeps being retried until one of its positions closes at a win. There is no volume watch, no candle colour, no long / short skew and no stand down or other regime stopgap; funding rate and 24hr change only put the tickers in order and never decide whether one enters, and the ticker's own last 24 hourly candles set the levels. One file for both bots (`plugins/strategies/Breakout.html`, settings `bo*`), no other plugin needed, and **Binary Mode must be on** (with it off, nothing is placed). ([more](#breakout-details))
+Breakout is the proactive plugin, and it makes no prediction. Each batch it picks tickers and puts a cond. entry on each: one **above** the price at the ticker's average **top move**, one **below** it at its average **bottom move**, or both (green candles, how far above their open they ran; red candles, how far below their open). The **Top** and **Bottom** buttons choose the edges: **PseudoChaser defaults to Top only and PseudoWinter to Bottom only**, and with both on the two conds form a **bundle**. Tickers are picked at random, or, with **Groups** on, from groups of tickers whose hourly moves are alike, ranked by group size, correlation (or inverse correlation) strength and volume correlation. The cond. stands for **Order life**, the order that fills opens a normal position on the bot's side, and TP and SL come from the same two averages. A ticker is scheduled for **another cond.** when a Breakout position **closes at a loss**, or when, with one edge on, the ticker moves one average move the other way before its cond. fills, and it keeps being retried until one of its positions closes at a win or it runs out of **Max retries** (default 2). There is no volume watch, no candle colour, no long / short skew and no stand down or other regime stopgap; the filters and, with Groups on, the groups decide which tickers enter, and the ticker's own last 24 hourly candles set the levels. One file for both bots (`plugins/strategies/Breakout.html`, settings `bo*`), no other plugin needed, and **Binary Mode must be on** (with it off, nothing is placed). ([more](#breakout-details))
 
 ### Entry
 
-Each scan, while a position slot is free, Breakout fills the free slots: first the tickers [scheduled for another cond.](#retry), then fresh tickers that pass the [filters](#filters), in the [Entry sorting](#entry-sorting) order (random with no sort button on). A ticker holds **one** bundle or cond. at a time and takes one of the **Max bundles** (default 30) and one of the host's **Max Cond. Orders** slots (a bundle counts once, however many orders it holds), so the smaller free count wins. Per ticker the last 24 closed 1hr candles give the two moves, the filters run, and the order or bundle is placed at the fresh price. The bot's side only decides which way TP and SL point (PseudoChaser TP above, PseudoWinter TP below): the entry is the bot's own direction whichever order fills, so a Chaser buys the dip if a bottom order fills and buys strength if a top order fills.
+Each scan, while a position slot is free, Breakout fills the free slots: first the tickers [scheduled for another cond.](#retry), then fresh tickers that pass the [filters](#filters), taken from the [groups](#groups) (random with Groups off). A ticker holds **one** bundle or cond. at a time and takes one of the **Max bundles** (default 30) and one of the host's **Max Cond. Orders** slots (a bundle counts once, however many orders it holds), so the smaller free count wins. Per ticker the last 24 closed 1hr candles give the two moves, the filters run, and the order or bundle is placed at the fresh price. The bot's side only decides which way TP and SL point (PseudoChaser TP above, PseudoWinter TP below): the entry is the bot's own direction whichever order fills, so a Chaser buys the dip if a bottom order fills and buys strength if a top order fills.
 
 ### Edges
 
@@ -183,16 +183,22 @@ Two buttons, **Top** and **Bottom**, choose which orders a ticker gets. At least
 
 Defaults (`boTop` / `boBottom`): **PseudoChaser Top only, PseudoWinter Bottom only**. A saved choice is kept, and a bundle already standing keeps the edges it was made with.
 
-### Entry sorting
+### Groups
 
-Four buttons put the tickers a batch tries first in order: **+Fund**, **-Fund**, **+24h**, **-24h**. `+` puts the highest value first and `-` the lowest (most negative) first, using the ticker's funding rate and 24hr price change from the bulk list. A bot holds only one end of each metric (+Fund or -Fund, +24h or -24h): clicking the lit button turns that metric off, clicking the opposite end moves it. With none selected the order is random.
+An optional entry filter: the **Groups** toggle (`boGroups`, default **off**; off = random tickers). On, a **scan** sorts a random sample of tickers into groups that move alike, and fresh entries come only from those groups.
 
-- **One metric**: tickers are tried in that metric's order.
-- **Both metrics**: each ticker's percentile rank on each metric is averaged into one blended score, equal weight. Ties share their average rank, a missing value ranks lowest, and tickers with equal scores keep a random order.
-- **Cooldown**: while sorting is on, a ticker that was tried and not placed (new listing, refused order, no green or red candle) sits out for an hour, in memory only, so tickers that keep failing cannot hold the top of the list. With no sort button on there is no cooldown.
-- **Retries** still go first; sorting orders only the fresh picks.
+- **The scan**: **Scan tickers** (default 100, 10 to 300) random eligible tickers get their last 24 closed 1hr candles, the [filters](#filters) run on them, and the rest are correlated. A ticker without all 24 of the same hours is skipped.
+- **Similarity**: each ticker's 24 hourly moves (close against open) are correlated with every other ticker's (Pearson).
+- **Grouping**: the ticker with the most alike tickers (correlation of 50% or more) left takes them as a group, repeated until none are left. Then the **50% rule**: a ticker that correlates under 50% with more than half of the other members of its group moves to the group it fits best (where it and everyone already there stay within the rule), or starts a group of its own; tickers on their own look for a group again.
+- **Names**: groups of two or more are named in the order they form: Alpha, Beta, Gamma… Omega, then Alpha 2, Beta 2… A ticker that fits no group has no correlation (that takes two or more tickers), so it is not listed and is never entered.
+- **Volume correlation**: how alike the members' volume changes are. The 24 hourly turnovers give 23 changes (the log of each hour over the one before), and a group's volume correlation is the average correlation of those changes over all its member pairs. Groups are formed by price moves only.
+- **Entry order**: each group of two or more is scored a third each for its size (against the largest group), its **strength** (against the strongest) and its volume correlation (against the highest; a negative one counts as zero), size breaking ties. Strength is the group's average correlation or its strongest inverse link, whichever is greater. Entries come from the best group first, most strongly linked tickers first (a ticker's average correlation with the rest of its group), then the next group. With no volume data the order falls back to size and strength. Retries still go first and ignore the groups.
+- **Inverse (`con`)**: two tickers correlating -50% or worse are `X con Y`; so are two groups whose members correlate -50% or worse with each other on average across all their pairs (`Alpha con Beta`). A ticker in no group can still be inverse to another ticker or to a group (`SOL con DOGE`, `SOL con Alpha`). A ticker pair that a group link already covers is not listed again.
+- **Validity**: **Validity hours** (default 4, 0 to 168) is how long a scan's correlations and inverse correlations stay valid. Entries are taken from the saved scan until it expires, then the tickers are scanned again at the next batch, even when nothing can be placed, so the table stays current. A valid scan with nothing left to enter is scanned again once a slot is free. 0 = a scan on every batch.
+- **Group table**: under the live readout, each group with its ticker count, average correlation and volume correlation, strongest correlation first; the highlighted row is the group entries come from first. Hover a group name (click or tap to pin it open until you click elsewhere) for its tickers, each with its correlation to the rest of the group (price · volume). The `Inverse` table below lists the `con` links, strongest first, up to 12. The line above the table says when the scan was made and how long it stays valid. The table is kept across a reload.
+- **Counter**: a small line under **LIVE** reads `N filtered / N remaining`: the tickers graylisted as stablecoins or illiquid against the eligible tickers still left.
 
-Defaults (`boFund` / `boChg`): **PseudoChaser -Fund and +24h, PseudoWinter +Fund and -24h**. A saved choice is kept, including none.
+Defaults: **off**, 100 tickers, 4 hours. With Groups on and no group of two or more in a scan, nothing fresh is entered until a later scan finds one; retries still go.
 
 ### The bundle
 
@@ -215,11 +221,11 @@ A bundle, or a single cond., stands for **Order life** (default 1440 min) counte
 
 ### Retry
 
-A ticker is scheduled for another bundle (or single cond.), built fresh from the latest 24 candles, in two cases: a Breakout position on it closes with a **net loss** (the host's result, fees and funding included), or, with one edge on, it moves one average move the **other** way before its cond. fills (the [worst case](#edges)), which cancels the cond. The next batch places the scheduled tickers first, then fills the rest in the [sort order](#entry-sorting).
+A ticker is scheduled for another bundle (or single cond.), built fresh from the latest 24 candles, in two cases: a Breakout position on it closes with a **net loss** (the host's result, fees and funding included), or, with one edge on, it moves one average move the **other** way before its cond. fills (the [worst case](#edges)), which cancels the cond. The next batch places the scheduled tickers first, then fills the rest from the [groups](#groups) (random with Groups off).
 
-- **Until it wins**: a ticker stays scheduled until one of its Breakout positions closes at a win. There is no cap on retries, and wrong-way cancels count as retries too.
+- **Until it wins, or runs out of retries**: a ticker stays scheduled until one of its Breakout positions closes at a win. **Max retries** (`boMaxRetry`, default **2**, 0 to 99) caps it: each loss and each wrong-way cancel is one failure, and once a ticker has failed more often than Max retries allows (the first try plus two retries is three tries by default) it is dropped from the schedule and the log says so. 0 = no retries. A dropped ticker is a normal ticker again and can be picked fresh later, its count starting over. Lowering the setting drops tickers already over the new limit at the next batch.
 - **An unfilled bundle does not clear it**: if a retry bundle expires without filling, the ticker is bundled again.
-- **Dropped only** when it fails a [filter](#filters) (graylisted) or the host bans it; the log says which.
+- **Dropped** when it fails a [filter](#filters) (graylisted), the host bans it or it runs out of retries; the log says which.
 - **Counter**: the live readout shows how many tickers are scheduled, and hovering the counter lists them, each with the number of new bundles it has been given since it was first scheduled.
 - Retries take bundle slots like any other, so with no free slot they wait.
 
@@ -233,7 +239,7 @@ At **Max Positions**, every pending bundle or single cond. is cancelled and no n
 
 ### Live readout
 
-A small panel under the config fields; hover (PC) or tap (mobile) it for detail. **LIVE** shows the bundles standing over **Max bundles**, a **↻** counter of the tickers scheduled for another bundle (hover or tap the counter for the list, each ticker with its new-bundle count), and a blinking yellow **⚠** while Binary Mode is off.
+A small panel under the config fields; hover (PC) or tap (mobile) it for detail. **LIVE** shows the bundles standing over **Max bundles**, a **↻** counter of the tickers scheduled for another bundle (hover or tap the counter for the list, each ticker with its new-bundle count), and a blinking yellow **⚠** while Binary Mode is off. Under it, the `filtered / remaining` counter of the [Groups](#groups) filter, and with Groups on the group table.
 
 ### Config
 
@@ -243,9 +249,12 @@ Each setting's explanation sits behind a circled **!** button next to it (click 
 |---|---|
 | **Breakout Mode** (`boEnabled`, default on) | Master on/off. Off = no new bundles, and the pending ones are cancelled. |
 | **Edges** (`boTop` / `boBottom`, default Chaser Top, Winter Bottom) | Which orders a ticker gets: both for a bundle, one for a single regular cond. At least one stays on ([Edges](#edges)). |
-| **Sort** (`boFund` / `boChg`, default Chaser -Fund +24h, Winter +Fund -24h) | Entry sorting: `1` highest first, `-1` lowest first, `0` off, one end per metric; both off = random ([Entry sorting](#entry-sorting)). |
+| **Groups** (`boGroups`, default **off**) | Enter only from groups of tickers that move alike; off = random tickers ([Groups](#groups)). |
+| **Scan tickers** (`boScanN`, default **100**, 10 to 300) | Shown with Groups on: how many random tickers get their 24 candles fetched and grouped per scan. |
+| **Validity hours** (`boValidH`, default **4**, 0 to 168) | Shown with Groups on: how long a scan's correlations and inverse correlations are used before the tickers are scanned again; 0 = every batch. |
 | **Max bundles** (`boMaxBundles`, default **30**, 1 to 100) | How many tickers hold a bundle or cond. at once, one slot each, within the host's **Max Cond. Orders**. A new value is used from the next batch. |
 | **Order life** (`boLifeMins`, default **1440**) | Minutes before an unfilled bundle or cond. is cancelled. |
+| **Max retries** (`boMaxRetry`, default **2**, 0 to 99) | How many times a ticker that lost or went the wrong way is bundled again before it is dropped from the schedule; 0 = no retries ([Retry](#retry)). |
 
 The stored state is listed under [Breakout Details](#breakout-details).
 
@@ -253,7 +262,7 @@ The stored state is listed under [Breakout Details](#breakout-details).
 
 ## Randomized Outcomes
 
-Scan timing drifts independently per tab, and Breakout draws its tickers at random each batch (unless [Entry sorting](#entry-sorting) is on, which breaks ties at random), so two identically configured instances won't share entry triggers, exit timing, or readings. This is intentional: instances in lockstep are easier to front-run and cluster losses at the same market event.
+Scan timing drifts independently per tab, and Breakout draws its tickers at random each batch (with [Groups](#groups) on it draws a random sample to group, and a scan is reused for its validity hours), so two identically configured instances won't share entry triggers, exit timing, or readings. This is intentional: instances in lockstep are easier to front-run and cluster losses at the same market event.
 
 ---
 
@@ -327,7 +336,7 @@ The newest 25 candles are fetched (`interval=60`) and the forming one dropped; a
 
 #### Batch
 
-Each scan, `_boBatch` runs when Breakout Mode is on, Binary Mode is on and entries are not halted. It syncs, applies the Max Positions guard, settles closed trades, and returns at Max Positions. The free count is **Max bundles** minus the bundles standing, capped by the host's free cond. slots (`maxCond` minus slots in use). Scheduled tickers (`boRedo`) go first, skipping any that already hold a position or an order; a failed read leaves the ticker scheduled, while a ticker in `boGray` or banned by the host is dropped. The rest come from the bulk list (USDT pairs, not banned, held, scheduled, in `megacapExclude` or graylisted) in a random order. With Entry sorting on, tickers in `_boCool` (tried and not placed within the hour, `COOL_MS`) are dropped and the rest are ordered by `_boOrder`, which ranks each metric as a percentile (ties averaged, missing = 0), averages the ranks and sorts stably so equal scores keep the random order. Attempts are capped at 3× the remaining slots, and the batch log line ends with the active sort (e.g. `sorted -fund +24h`). Per ticker `_boPrep` reads the candles, runs the filters, reads a fresh price and the leverage, and `_boPlace` places the bundle, or the single cond. when one edge is on. The position opened from a fill carries `_bo`, `_boEdge` (`top` / `bottom`), `_boTry` (1 for a first bundle, losses + wrong-way cancels + 1 for a retry), `_boOne` (on the cond.'s candidate when only one edge is on), `_boTopPct`, `_boBotPct`, `_tpPct` and `_slPct`, copied onto its closed trade, which is what the badge reads.
+Each scan, `_boBatch` runs when Breakout Mode is on, Binary Mode is on and entries are not halted. It syncs, applies the Max Positions guard, settles closed trades, builds the pool, runs or reuses the group scan when Groups is on, and returns at Max Positions. The free count is **Max bundles** minus the bundles standing, capped by the host's free cond. slots (`maxCond` minus slots in use). Scheduled tickers (`boRedo`) go first, skipping any that already hold a position or an order; a failed read leaves the ticker scheduled, while a ticker in `boGray` or banned by the host is dropped. The pool is the bulk list (USDT pairs, not banned, held, scheduled, in `megacapExclude` or graylisted) in a random order. With Groups off the rest are taken from it in that order; with Groups on they come from `_boGroupOrder`: the saved scan's groups ranked by `_boRank`, each group's tickers that are still in the pool. The scan (`_boGroupScan`) runs before the Max Positions and free-slot checks when none is saved, the saved one has expired (`boValidH`) or Validity hours is 0, and once more, after the scheduled tickers, when a valid scan has nothing left to enter. Attempts are capped at 3× the remaining slots, and the batch log line ends with `, from groups` when Groups is on. Per ticker `_boPrep` reads the candles, runs the filters, reads a fresh price and the leverage, and `_boPlace` places the bundle, or the single cond. when one edge is on. The position opened from a fill carries `_bo`, `_boEdge` (`top` / `bottom`), `_boTry` (1 for a first bundle, losses + wrong-way cancels + 1 for a retry), `_boOne` (on the cond.'s candidate when only one edge is on), `_boTopPct`, `_boBotPct`, `_tpPct` and `_slPct`, copied onto its closed trade, which is what the badge reads.
 
 #### TP / SL
 
@@ -341,32 +350,42 @@ PseudoChaser TP = fill × (1 + top), SL = fill × (1 − bottom); PseudoWinter T
 
 Fewer than 3 trades counts as illiquid. A ticker that passes is whitelisted for a week and skips the trade fetch; the stablecoin check reads the candles already fetched and runs each time. A failed fetch neither graylists nor whitelists.
 
+#### Group scan
+
+`_boGroupScan(pool)` takes the first `boScanN` tickers of the shuffled pool. Candle records (`_boRec`) are cached per closed hour (`_boCache`, memory only), so a ticker is fetched once an hour however often it is scanned or placed; a miss in the first two minutes of an hour is not cached, since the candle may just be late. Fetches run 5 at a time with a 20 s timeout each. The 24 closed candles must be the 24 hours before the current one, with none missing, or the ticker is skipped, so every correlation compares the same hours. Scan stablecoin and illiquidity filter failures are graylisted without a log line each; the scan logs one summary (`N scanned: N filtered (… stablecoin, … illiquid), N unusable, N grouped into N groups, N fit none, N inverse links, entering from <group> first`).
+
+The price series is each candle's `(close − open) ÷ open`, the volume series the 23 values `ln((turnover[i] + ε) ÷ (turnover[i+1] + ε))` with ε = 1% of the mean turnover (volume where turnover is missing), each standardised so that a dot product over its length is the correlation. A flat or unreadable series leaves the ticker out of the groups (price) or without a volume correlation (volume). `_boCluster(Z, V)` seeds the groups, applies the 50% rule (up to 20 passes, then whoever still breaks it goes alone, then tickers on their own look for a group again; a move into a group must not make anyone already in it break the rule) and finds the inverse links: ticker pairs at or below `CON_MAX` (-0.5) and group pairs whose cross-pair correlations average at or below it.
+
+`_boRank(rows)` scores each group of two or more as a third each of `n ÷ max n`, `strength ÷ max strength` and `max(0, volume correlation) ÷ max volume correlation`. A group's strength is `max(average correlation, strongest inverse link)`. Groups of one are not kept: they are dropped from the saved rows after the scan.
+
 #### Stored state
 
-These sit in the bot's config and travel with an export. Only the settings have controls.
+These sit in the bot's config and travel with an export, except the saved group scan (see [localStorage Keys](#localstorage-keys)). Only the settings have controls.
 
 | Key | Holds |
 |---|---|
 | **Scheduled tickers** (`boRedo`) | Symbol → `{ n, w, t, b }`: losses so far, wrong-way cancels so far, epoch ms of the last loss or wrong-way cancel, new bundles given since first scheduled. |
 | **Settled mark** (`boClosedMark`) | `closedAt` of the newest closed trade already settled. |
 | **Graylist / Whitelist** (`boGray` / `boWhite`) | Symbol → epoch ms, held one week. |
-| **Edges and sort** (`boTop`, `boBottom`, `boFund`, `boChg`) | Two booleans, and two numbers that are `-1`, `0` or `1`. |
+| **Edges** (`boTop`, `boBottom`) | Two booleans. |
+| **Groups and retries** (`boGroups`, `boScanN`, `boValidH`, `boMaxRetry`) | A boolean and three numbers. |
 | **Bundles and conds.** (in `condOrders`) | The host's order records with tag `breakout`, kind `top` / `bottom` and a `candidate` carrying the position's stamps and `_tpPct` / `_slPct`: bundle `bo` for a pair, no bundle (and `candidate._boOne`) for a single-edge cond. |
 
-Settings from earlier versions that this one no longer uses (`boBoth`, `boWhip`, `boCont`, `boFundHigh`, `boFundLow`, `boFundHi`, `boFundLo`, `boFundCull`, `boPollSec`, `boWinH`, `boBreaks`, `boWatch`, the older retry store `boRetry`, and the older scoring, flow and tally stores) are deleted from a saved config on load; `boMaxWatch` is carried over as `boMaxBundles` first. Cond. orders left by earlier versions (tags `whipsaw`, `continuation`, `whipsaw + continuation`, or `breakout` with no bundle and no `_boOne` stamp) are cancelled on load. A closed trade carrying the old `_boVol`, `_boHist`, `_boWhip` or `_boCont` fields keeps them, and they are ignored.
+Settings from earlier versions that this one no longer uses (`boFund` and `boChg` (entry sorting, replaced by Groups), `boBoth`, `boWhip`, `boCont`, `boFundHigh`, `boFundLow`, `boFundHi`, `boFundLo`, `boFundCull`, `boPollSec`, `boWinH`, `boBreaks`, `boWatch`, the older retry store `boRetry`, and the older scoring, flow and tally stores) are deleted from a saved config on load; `boMaxWatch` is carried over as `boMaxBundles` first. Cond. orders left by earlier versions (tags `whipsaw`, `continuation`, `whipsaw + continuation`, or `breakout` with no bundle and no `_boOne` stamp) are cancelled on load. A closed trade carrying the old `_boVol`, `_boHist`, `_boWhip` or `_boCont` fields keeps them, and they are ignored.
 
 ### Breakout Internals
 
-- **Hooks**: `init` (config defaults including the edge and sort defaults, cleanup, and the `registerRoleBadge` provider), the scan stage `bo-batch` (a `runScan` wrapper on a host without stages), `pseudoWatchCondOrders` (its wrapper also runs `_boSync`, `_boGuard`, `_boSettle` and `_boExpire`) and `cancelCondOrder` (a wrapper that calls `_boWrongWay` when one of its single-edge conds. is cancelled with a reason starting `worst case reached`). Declares `after: ['sunchaser', 'everwinter']`.
+- **Hooks**: `init` (config defaults including the edge defaults, cleanup, and the `registerRoleBadge` provider), the scan stage `bo-batch` (a `runScan` wrapper on a host without stages), `pseudoWatchCondOrders` (its wrapper also runs `_boSync`, `_boGuard`, `_boSettle` and `_boExpire`) and `cancelCondOrder` (a wrapper that calls `_boWrongWay` when one of its single-edge conds. is cancelled with a reason starting `worst case reached`). Declares `after: ['sunchaser', 'everwinter']`.
 - **Bundles**: `_boPrep` reads the candles, moves and filters; `_boPlace` builds and places the orders (two as a bundle, or one regular cond. with one edge; with two it cancels the first if the second is refused); `_boBatch` fills the slots; `_boExpire` cancels bundles older than **Order life**; `_boGuard` cancels them all at Max Positions; `_boSync` cancels the leftovers of earlier versions and, with Breakout Mode off, the bundles. `_boIs(o)` identifies one of its orders (a bundle leg: tag `breakout`, bundle `bo`; or a single-edge cond.: tag `breakout`, no bundle, `candidate._boOne`), `_boPend()` counts the tickers holding one.
-- **Retry**: `_boSettle` keeps `boRedo`; `_boWrongWay(o)` adds a wrong-way cancel to it; `_boRedoN()` is the counter and `_boRedoTip()` the hover list.
-- **Edges and sort**: `_boEdges()` (falls back to the side's default if neither edge is on), `_boEdgeSet(side)`, `_boSortSet(key, dir)`, `_boSortMode()` (null when both are off) and `_boOrder(pool, mode)`; `_boCool` is the in-memory cooldown map.
+- **Retry**: `_boSettle` keeps `boRedo`; `_boWrongWay(o)` adds a wrong-way cancel to it; `_boMaxRetry()` reads the limit and `_boCapRetries(sym)` drops a ticker that is over it; `_boRedoN()` is the counter and `_boRedoTip()` the hover list.
+- **Edges**: `_boEdges()` (falls back to the side's default if neither edge is on) and `_boEdgeSet(side)`.
+- **Groups**: `_boGroupScan`, `_boRec`, `_boZ` / `_boZV`, `_boScreen`, `_boCluster`, `_boRank`, `_boGroupOrder`, `_boGroupFresh` / `_boValidMs`, `_boSnapRead` / `_boSnapWrite` / `_boSnapClear` and the table's `_boGroupRows` / `_boGroupTip` / `_boGroupMeta` / `_boConRows` / `_boFiltTxt`. `_boGroups` holds the last scan in memory.
 - **Badge**: `registerRoleBadge` reads `_boEdge` and `_boTry` off a position and returns **TOP** or **BOTTOM**, with **R1**, **R2**… added for a retry.
 - **Leverage**: `_boLev` uses `resolveEffectiveLeverage` where the host has it (PseudoWinter), else `leverage`.
 
 ### localStorage Keys
 
-Breakout keeps its state in the bot's config (`pw_v1` / `pc_v1`), so it has no keys of its own.
+Breakout keeps its state in the bot's config (`pw_v1` / `pc_v1`), except the last group scan, which has a key of its own so the config's storage stays small.
 
 | Key | Contents |
 |---|---|
@@ -375,6 +394,7 @@ Breakout keeps its state in the bot's config (`pw_v1` / `pc_v1`), so it has no k
 | `__pw_plugins_v1` | PseudoWinter plugin manifest: per plugin its id, name, version, load-order and conflict metadata, `idb: true` and the source size. An entry stays whole until IndexedDB has returned its source on a later boot (see **Plugin source storage**) |
 | `pc_v1` | PseudoChaser: same structure as pw_v1 |
 | `pc_v1_log` | PseudoChaser activity log |
+| `pw_v1_bo_groups` / `pc_v1_bo_groups` | Breakout's last group scan: the time, a layout version, the groups (name, ticker count, average and volume correlation, each ticker's correlation) and the inverse links, about 10 KB at most, and not written above 100 KB. Restored on load when Groups is on and the layout version matches (an older scan is rescanned); deleted when Groups is turned off; not part of an export, and a full reset leaves it (the next scan replaces it) |
 | `__pc_plugins_v1` | PseudoChaser plugin manifest, same structure as `__pw_plugins_v1` |
 | IndexedDB `__ew_plugins_pseudowinter` / `__ew_plugins_pseudochaser` | Plugin sources (object store `src`, keyed by plugin id), one database per bot. Not localStorage, so outside its quota |
 | `__ew_shared_v1` | Cross-tab shared registry for small caches: `watchTickers`, `klines_1h`, heartbeats (`hb_chaser`/`hb_winter`) and open symbols (`pos_chaser`/`pos_winter`). Capped at 200 KB, trimming oldest first; the large datasets move through the corridor |
@@ -448,7 +468,7 @@ Each plugin's `transform(def)` receives and returns the component definition, so
 
 ### Bybit API Endpoints Used
 
-**Public**: `GET /v5/market/tickers` (bulk for the symbol universe, per symbol for Breakout's pre-entry price), `GET /v5/market/recent-trade` (Breakout's illiquidity filter), `GET /v5/market/kline` (hourly bars for Breakout's top / bottom moves, 1-minute bars for the whiplash and gap audits), `GET /v5/market/instruments-info`. **WebSocket**: `wss://stream.bybit.com/v5/public/linear` (position price stream). **Signed (live mode)**: `GET /v5/account/wallet-balance`, `GET /v5/position/list`, `GET /v5/position/closed-pnl`, `GET /v5/order/realtime`, `GET /v5/order/history`, `POST /v5/order/create`, `POST /v5/position/trading-stop`, `POST /v5/order/cancel`, plus `GET /v5/execution/list` on the Psycho bots; signing is HMAC-SHA-256 via `crypto.subtle.sign` with a 250ms minimum gap between signed requests (plugins).
+**Public**: `GET /v5/market/tickers` (bulk for the symbol universe, per symbol for Breakout's pre-entry price), `GET /v5/market/recent-trade` (Breakout's illiquidity filter), `GET /v5/market/kline` (hourly bars for Breakout's top / bottom moves and group correlations (price and turnover), 1-minute bars for the whiplash and gap audits), `GET /v5/market/instruments-info`. **WebSocket**: `wss://stream.bybit.com/v5/public/linear` (position price stream). **Signed (live mode)**: `GET /v5/account/wallet-balance`, `GET /v5/position/list`, `GET /v5/position/closed-pnl`, `GET /v5/order/realtime`, `GET /v5/order/history`, `POST /v5/order/create`, `POST /v5/position/trading-stop`, `POST /v5/order/cancel`, plus `GET /v5/execution/list` on the Psycho bots; signing is HMAC-SHA-256 via `crypto.subtle.sign` with a 250ms minimum gap between signed requests (plugins).
 
 **Call cadence**: the full-book `position/list` runs only before and after each scan loop. Single-symbol `position/list` calls happen around an entry and while a close is repricing. On the Psycho bots, `execution/list` is called for a pending DCA/AMa stage once price reaches its trigger, plus one sweep of every pending stage after each scan loop to catch a wick.
 
