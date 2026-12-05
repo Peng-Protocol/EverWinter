@@ -687,6 +687,10 @@ input[type=range]:disabled { opacity: .3; cursor: not-allowed; }
               <div class="lbl">Whiplash Proximity <b x-text="(cfg.whiplashProximityPct??20)+'% remaining'"></b></div>
               <input type="range" min="5" max="50" step="5" x-model.number="cfg.whiplashProximityPct" @change="persist()">
             </div>
+            <div class="g" style="margin-top:6px">
+              <div class="lbl">Max Gap Audit <b x-text="(cfg.gapMaxHours??48)+'h'"></b></div>
+              <input type="range" min="1" max="48" step="1" x-model.number="cfg.gapMaxHours" @change="persist()">
+            </div>
             <div class="sg2 gs" style="margin-top:6px">
               <div class="stat"><div class="sl">Whiplash Lookback</div><div class="sv ice sm">6 min</div></div>
             </div>
@@ -1596,6 +1600,9 @@ function _trimSharedRegistry(reg, maxBytes = SHARED_REGISTRY_BYTE_CAP) {
 
 const _closingIds = new Set();
 const AUDIT_MIN_GAP_MS = 60000;
+const NET_STALE_MS = 45000; // no answer from Bybit (REST or WebSocket) for this long = the connection, or the page itself, was down
+let _netOkAt = Date.now();  // last time Bybit answered anything; the watchers stamp _lastSeenAt / _lastSeen only while this is fresh, so an outage leaves a gap for the audit
+(() => { const _f = window.fetch; if (!_f || _f.__netWatch) return; const w = function (...a) { const u = String((a[0] && a[0].url) || a[0] || ''); return _f.apply(this, a).then(r => { if (u.includes('bybit.com')) _netOkAt = Date.now(); return r; }); }; w.__netWatch = true; window.fetch = w; })();
 let _auditRunning = false;
 let _auditPromise = null;
 
@@ -1653,6 +1660,7 @@ function _wsEnsureOpen() {
     _wsPingTimer = setInterval(() => _wsSend({ op: 'ping' }), 20000); // Bybit requires a ping at least every 20s
   };
   conn.onmessage = (ev) => {
+    _netOkAt = Date.now();
     let m; try { m = JSON.parse(ev.data); } catch { return; }
     if (!m.topic || !m.topic.startsWith('tickers.') || !m.data) return;
     const sym = m.data.symbol || m.topic.slice('tickers.'.length);
@@ -2212,6 +2220,7 @@ function pw() { return {
       }
       document.addEventListener('visibilitychange', async () => {
         if (document.visibilityState !== 'visible') return;
+        if (this._audioCtx) this.audioState = this._audioStateNow(); // refresh the pill at once, not after the scan / position awaits below
 
         if (this.bot.running) {
           const elapsed = Date.now() - this.bot.lastScanAt;
@@ -2225,7 +2234,7 @@ function pw() { return {
           await this.pseudoWatchPositions();
         }
 
-        if (this.bot.running) await this.resumeKeepalive();
+        if (this.bot.running) await this.resumeKeepalive('auto');
       });
     } catch(e) {
       showError('Init error: ' + (e.message || String(e)));
@@ -2889,6 +2898,8 @@ function pw() { return {
       this._oscillator.connect(gain);
       gain.connect(this._audioCtx.destination);
       this._oscillator.start();
+      const _ctx = this._audioCtx; // a context leaving 'running' is the one event worth a log line, with the page state it happened in
+      _ctx.onstatechange = () => { if (this._audioCtx !== _ctx || _ctx.state === 'closed') return; this.audioState = this._audioStateNow(); if (_ctx.state !== 'running') this.log(`[AUD] Audio context went ${_ctx.state} (page ${document.visibilityState})`, 'info'); };
       this.audioState = this._audioCtx.state; // 'running' immediately after user gesture
       if (this._audioCtx.state !== 'running') this._keepaliveFallback(); // blocked context: start the silent audio element in the same tap
       _audioTimer = setInterval(() => {
@@ -2940,10 +2951,12 @@ function pw() { return {
     this.audioState = this._audioStateNow();
   },
 
-  async resumeKeepalive() {
+  // src 'auto' = the tab became visible, 'tap' = the SYNC pill. A context that is already running needs nothing and logs nothing (a tap says so once).
+  async resumeKeepalive(src = 'tap') {
     try {
       const ctx = this._audioCtx;
-      this.log(`[AUD] Resume tapped — audio context ${ctx ? ctx.state : 'missing'}`, 'info');
+      if (ctx && ctx.state === 'running') { this.audioState = this._audioStateNow(); if (src === 'tap') this.log('[AUD] Resume tapped \u2014 audio context already running', 'info'); return; }
+      this.log(`[AUD] ${src === 'tap' ? 'Resume tapped' : 'Tab visible'} \u2014 audio context ${ctx ? ctx.state : 'missing'}`, 'info');
       if (ctx && ctx.state !== 'closed') {
         // resume() can stay pending forever on a context the browser will not start, so it is raced against a timeout
         if (ctx.state !== 'running') { try { await Promise.race([ctx.resume(), new Promise(r => setTimeout(r, 1500))]); } catch(e) {} }
@@ -3457,7 +3470,7 @@ function pw() { return {
     };
   },
 
-  async pseudoAuditGap() {
+  async pseudoAuditGap(why = 'restart') {
     if (_auditRunning) return _auditPromise;
     this.purgeInvalidPositions();
     try { await this._condGapAudit(); } catch(e) { this.log('[GAP] cond. order audit error: ' + e.message, 'warn'); }
@@ -3466,7 +3479,7 @@ function pw() { return {
     if (!workload.hasWork) return;
     _auditRunning = true;
     _auditPromise = (async () => {
-    this.log(`[GAP] ${this.themeEmoji} Gap-fill audit starting...`, 'info');
+    this.log(`[GAP] ${this.themeEmoji} Gap-fill audit starting (${why})...`, 'info');
     try {
 
     for (const pos of [...workload.positions]) {
@@ -3475,10 +3488,11 @@ function pw() { return {
       const gapTo = now;
       if (_closingIds.has(pos.id)) continue;
       _closingIds.add(pos.id);
-      this.log(`[GAP] ${this.themeEmoji} ${pos.symbol}: auditing ${Math.round((gapTo-gapFrom)/60000)}min gap...`, 'info');
+      this.log(`[GAP] ${this.themeEmoji} ${pos.symbol}: auditing ${Math.round((gapTo-gapFrom)/60000)}min gap (${this._gapInterval(gapTo - gapFrom).label} klines)...`, 'info');
 
       try {
-        const candles = await this.pseudoFetchKlines(pos.symbol, gapFrom, gapTo);
+        const candles = await this._gapKlines(pos.symbol, gapFrom, gapTo);
+        if (!candles) { this.log(`[GAP] ${pos.symbol}: kline fetch failed \u2014 gap left open, retried while the bot runs`, 'warn'); _closingIds.delete(pos.id); continue; }
         if (!candles.length) {
           this.log(`[GAP] ${pos.symbol}: no kline data for gap — keeping position as-is`, 'warn');
           pos._lastSeenAt = now;
@@ -3835,6 +3849,50 @@ function pw() { return {
     } catch (e) { this.log(`[E05] ${o.symbol}: cond. whiplash audit error — ${e.message}`, 'warn'); }
   },
 
+  // Is Bybit answering? True while anything came back recently. A slow REST poll setting widens the window.
+  _netFresh(now = Date.now()) { return now - _netOkAt < Math.max(NET_STALE_MS, (this.cfg.restPollBaseSec ?? 5) * 3000); },
+  // The oldest "last seen" among the positions and sim cond. orders that have gone unseen for the audit's minimum gap, 0 if none.
+  _gapSince(now = Date.now()) {
+    let t = 0;
+    const seen = x => { if (x && now - x >= AUDIT_MIN_GAP_MS && (!t || x < t)) t = x; };
+    for (const p of this.positions) if (p._pseudo) seen(p._lastSeenAt || p.openedAt);
+    for (const o of this.condOrders) if (o._pseudo !== false) seen(o._lastSeen || o.createdAt);
+    return t;
+  },
+  // Kline interval by gap length. Bybit has no 10-minute kline, so the 1h-6h tier uses 15m.
+  _gapInterval(gapMs) {
+    const H = 3600000;
+    if (gapMs >= 12 * H) return { iv: '60', ms: H, label: '1h' };
+    if (gapMs > 6 * H) return { iv: '30', ms: 1800000, label: '30m' };
+    if (gapMs > H) return { iv: '15', ms: 900000, label: '15m' };
+    if (gapMs > 1800000) return { iv: '5', ms: 300000, label: '5m' };
+    return { iv: '1', ms: 60000, label: '1m' };
+  },
+  // Klines covering a gap [from, to], oldest first; null when the API or the network failed (the caller leaves the gap open to retry), [] when there is nothing.
+  // The gap is capped at Max Gap Audit (cfg.gapMaxHours, 1 to 48, default 48). A gap over 30 minutes is read in coarser klines (see _gapInterval), but its first partial interval is read in
+  // 1-minute klines, so a coarse candle never carries price action from before the gap (a position opened mid-candle would otherwise see an earlier low as a hit).
+  async _gapKlines(sym, fromTs, toTs) {
+    const maxH = Math.min(48, Math.max(1, +this.cfg.gapMaxHours || 48)), from = Math.max(fromTs, toTs - maxH * 3600000);
+    if (from > fromTs) this.log(`[GAP] ${sym}: ${Math.round((toTs - fromTs) / 3600000)}h gap capped to the last ${maxH}h (Max Gap Audit)`, 'warn');
+    const { iv, ms } = this._gapInterval(toTs - from), out = new Map();
+    const get = async (interval, s, e) => {
+      try {
+        const r = await fetch(`${this.base}/v5/market/kline?category=linear&symbol=${sym}&interval=${interval}&start=${s}&end=${e}&limit=1000`);
+        const d = await r.json();
+        if (!d || d.retCode !== 0) return null;
+        for (const k of (d.result?.list || [])) out.set(+k[0], { t: +k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4] });
+        return true;
+      } catch (_) { return null; }
+    };
+    if (iv === '1') { if (!(await get('1', from, toTs))) return null; }
+    else {
+      const edge = Math.ceil(from / ms) * ms; // the first whole coarse candle that starts inside the gap
+      if (edge > from && !(await get('1', from, Math.min(edge - 1, toTs)))) return null;
+      if (edge <= toTs && !(await get(iv, edge, toTs))) return null;
+    }
+    return [...out.values()].sort((a, b) => a.t - b.t);
+  },
+
   // Gap audit: after downtime, replay klines since each order was last seen — the first level touched decides it, as the watcher
   // would have. Runs before the position gap audit so a back-dated fill gets replayed too.
   async _condGapAudit() {
@@ -3844,7 +3902,7 @@ function pw() { return {
     this.log(`[GAP] Cond. order audit — ${due.length} order(s)…`, 'info');
     for (const o of due) {
       if (!this.condOrders.some(x => x.id === o.id)) continue;
-      const candles = await this._condKlines(o.symbol, o._lastSeen || o.createdAt, now);
+      const candles = await this._gapKlines(o.symbol, o._lastSeen || o.createdAt, now);
       if (!candles) { this.log(`[GAP] ${o.symbol}: no kline data for cond. order gap — keeping order as-is`, 'warn'); continue; }
       const res = this._condKlineHit(o, candles, o._pseudo === false);
       if (res) { this.log(`[GAP] ${o.symbol}: cond. ${res.hit} touched during the gap — resolving`, 'warn'); await this._condResolve(o, res, 'gap audit'); }
@@ -3863,7 +3921,7 @@ function pw() { return {
         const lp = px[o.symbol];
         if (!(lp > 0) || !this.condOrders.some(x => x.id === o.id)) continue;
         const hit = this._condHit(o, lp);
-        o.markPrice = lp; o._lastPx = lp; o._lastSeen = Date.now();
+        o.markPrice = lp; o._lastPx = lp; if (this._tickNetFresh !== false) o._lastSeen = Date.now();
         if (hit === 'target') await this._condTrigger(o);
         else if (hit === 'worst') await this.cancelCondOrder(o.id, 'worst case reached');
         else this._condWhiplashCheck(o, lp);
@@ -4047,6 +4105,25 @@ function pw() { return {
 
   async pseudoWatchPositions() {
     if (_auditRunning) return; // gap-fill audit is in progress — defer until it completes
+    {
+      // Offline for a while with the bot running (network drop, sleep, a frozen tab) is a gap like a closed tab. _tickNetFresh is read at the START of the tick, so the first tick after a
+      // drop (whose fetches succeed) does not stamp the positions as seen before the audit has looked at the gap.
+      const w0 = Date.now(), alive = w0 - (this._lastWatchAt || w0) < 15000;
+      this._lastWatchAt = w0;
+      this._tickNetFresh = this._netFresh(w0);
+      if (this.bot.running) {
+        if (!this._tickNetFresh) {
+          if (alive && !this._netDown) { this._netDown = true; this.log(`[NET] no Bybit data for ${Math.round((w0 - _netOkAt) / 1000)}s \u2014 connection down, the gap is audited when it returns`, 'warn'); }
+        } else if (w0 - (this._gapTriedAt || 0) >= 30000) {
+          const since = this._gapSince(w0);
+          if (since) {
+            this._gapTriedAt = w0; this._netDown = false;
+            this.log(`[GAP] no data since ${new Date(since).toTimeString().slice(0, 8)} (${Math.round((w0 - since) / 60000)}min) \u2014 connection or page was down, auditing`, 'warn');
+            try { await this.pseudoAuditGap('connection gap'); } catch (e) { this.log('[GAP] connection gap audit error: ' + e.message, 'warn'); }
+          }
+        }
+      }
+    }
     if (this._watchRunning) return; // prevent concurrent execution
     this._watchRunning = true;
     try {
@@ -4162,7 +4239,7 @@ function pw() { return {
             // Refresh live funding rate from cache (seeded by bulk fetch above — free)
             const cachedFr = this._klineCache[`fr_${pos.symbol}`];
             if (cachedFr && cachedFr.rate != null) pos.fundingRate = cachedFr.rate;
-            pos._lastSeenAt = now;
+            if (this._tickNetFresh !== false) pos._lastSeenAt = now; // not while Bybit has been silent: that is the gap
           }
 
           // Settle any passed 8h funding intervals since last check
@@ -4710,7 +4787,7 @@ const forceMs = this.cfg.runtimeHours * 3600000;
       data = {
         exportType: 'configs',
         exportedAt: new Date().toISOString(),
-        version: '1.6.11',
+        version: '1.7.0',
         cfg: this.cfg,
       };
       suffix = 'configs';
@@ -4718,7 +4795,7 @@ const forceMs = this.cfg.runtimeHours * 3600000;
       data = {
         exportType: 'positions',
         exportedAt: new Date().toISOString(),
-        version: '1.6.11',
+        version: '1.7.0',
         session: this.sess,
         closedTrades: this.closedTrades,
         positions: this.positions.map(p => ({ ...p })),
@@ -4730,7 +4807,7 @@ const forceMs = this.cfg.runtimeHours * 3600000;
       data = {
         exportType: 'log',
         exportedAt: new Date().toISOString(),
-        version: '1.6.11',
+        version: '1.7.0',
         logs: this.logs,
       };
       suffix = 'log';
