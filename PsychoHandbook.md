@@ -6,9 +6,9 @@ A plain-language guide to every menu, button, and setting in PsychoWinter — wh
 
 ## 1. The Layout
 
-On a phone or narrow window, you get four tabs at the top: **⚙ CONFIG**, **📍 POS**, **📊 TRADES**, **📋 LOG**. Tap one to switch. Only one is visible at a time.
+On a phone or narrow window, you get four tabs at the top: **CONFIG** (gear), **POS** (a square split into four smaller squares, one of them outlined), **TRADES** (three horizontal bars of different lengths, like a chart), and **LOG** (a pin). Tap one to switch. Only one is visible at a time. The icons are tinted to the bot's accent color: red on PsychoWinter, green on PsychoChaser.
 
-On a desktop-sized window, the tabs disappear and three buttons show up in the top-right corner instead: **⚙ CONFIG**, **📊 TRADES**, **📋 LOG**. These control two side panels that flank a permanent center column — **📍 Open Positions** always sits in the middle and never moves.
+On a desktop-sized window, the tabs disappear and three buttons show up in the top-right corner instead: **CONFIG**, **TRADES**, **LOG**, with the same icons as the tabs. These control two side panels that flank a permanent center column — **Open Positions** always sits in the middle and never moves.
 
 Here's how the side panels work: the first panel you open takes the left slot, the second takes the right slot. Open a third, and it bumps whichever panel is in the left slot; open a fourth, and it bumps the right one. The pattern repeats — left, right, left, right — forever. Click an already-open panel's button again and it closes, handing its space back to the center column.
 
@@ -48,6 +48,9 @@ Every setting is **locked by default** when you open the app — this is intenti
 | Leverage | Leverage applied to every position. |
 | Base Notional | The size of the very first entry on a new position. Every DCA add scales up from this. |
 | Max Positions | The ceiling on how many positions can be open at once. Scanning pauses automatically when you hit it. |
+| Compact View Columns | A slider from 1 to 8 (default 3): how many tiles sit side by side in the compact position view. Fewer columns give wider tiles, more columns fit more positions on screen. See the Positions Menu section. |
+| Keep Old Records | **On by default.** Changes how closed trades roll up in the Trades menu: instead of keeping a fixed number of recent trades, trades are kept as individual cards until they are older than a set number of days. See the Trades Menu section. |
+| Max Record Age | Appears while Keep Old Records is on. A slider from 1 to 30 days (default 7): trades older than this fold into the Period Rollup. Moving the slider doesn't roll anything up on the spot; the change applies on the next trade close or the periodic check. |
 
 The **DCA Ladder** table underneath shows exactly what each stage will cost at your current settings — trigger price, notional, margin, and running total — before you commit to anything.
 
@@ -62,7 +65,7 @@ This is the entry logic: what the bot looks for and how often it looks.
 | Scan Interval | How often a new scan cycle runs. |
 | Re-entry Cooldown | How long a symbol stays off-limits after one of its positions closes. |
 | Ticker Cache | Reuses the last full market fetch instead of re-pulling everything every cycle — safe to leave on since the change threshold doesn't need fresh-to-the-second data. |
-| REST Polling | Fetches position prices over REST instead of the live price feed. **Off by default**: prices come from the WebSocket feed alone, which costs almost no bandwidth. Only one source runs at a time: turning this on closes the WebSocket, turning it off stops the REST calls. Turn it on if WS prices look wrong. While it's on, each symbol is polled at the base interval and backs off (up to 60 s) while its price is flat. Configs saved before v1.9.1 / v1.12.1 are switched off once on first load. |
+| REST Polling | Fetches position prices over REST instead of the live price feed. **On by default** (v1.13.3 / v1.10.3 and later). Only one source runs at a time: with this on, position prices come from REST polling and the WebSocket is closed; turning it off closes the REST calls and prices come from the WebSocket feed alone, which costs almost no bandwidth. Turn it off if you'd rather run on the WebSocket. While it's on, each symbol is polled at the base interval and backs off (up to 60 s) while its price is flat. The default only applies to a config that has never saved this setting; a saved choice is kept. |
 | WS fallback | Not a setting. If the WebSocket hasn't updated a symbol for 60 s (quiet tickers can go that long), that symbol is fetched over REST, at most one round per 60 s. |
 
 ### Order Execution
@@ -232,14 +235,38 @@ Inside the card:
 The header above the cards gives you:
 - A **PnL / DCA / Mgn** sort toggle to reorder the list.
 - The current open count against your max.
-- Collective **uPnL**, total **allocated** margin, and — while running — a countdown to the next scan.
+- Collective **uPnL**, total **allocated** margin, and — while running — a countdown to the next scan. The **allocated** text is also a semi-secret switch for the compact view (below).
 - A ticker search box with an **ISOLATE** button to filter the list down to one symbol.
+
+### Compact view
+
+Click the **allocated** text in the header to turn every position card into a short tile, and click it again to go back. The choice is remembered between sessions. The idea is a minimal view that fits many more positions on screen at once. The sort toggle and the ISOLATE filter still apply.
+
+Each tile shows:
+- The ticker.
+- **TP** and **SL** prices. TP follows the same precedence as the full card (exhumed target, then laggard-adjusted target, then a projected AMa target, then the normal TP). SL always shows the price, dimmed until the final stop-loss is actually armed.
+- **uPnl** in dollars, green or red.
+- **Margin** committed to the position.
+- **Age** at the bottom left: how long the position has been open.
+- **DCA stage dots** at the bottom right, one per stage. They use the same colors as the full card's stage boxes: a lit dot is a stage that has triggered or is armed, the current stage glows, and a hollow dot hasn't been reached. AMa positions show one dot per AMa order.
+
+Everything else (entry and mark prices, ROI, funding, progress bar, countdowns, badges) is hidden in this view. The **Compact View Columns** slider in Config > Sizing sets how many tiles sit side by side.
+
+A small **Peng Protocol 2026** watermark sits centered at the bottom of the Positions menu.
 
 ---
 
 ## 5. Trades Menu
 
-A running history of closed trades, most recent first — with one exception: a loss-absorption card stays pinned to the top for as long as its underlying position is still open, since that card keeps updating as new cuts land and shouldn't get buried under unrelated closes on other positions. Once that position actually closes, its card drops back into normal chronological order with everything else. Trades from the same batch event get grouped into rollup cards (Period Rollup, Force Rollup, Cascade, Swap, Funding, etc.) showing net PnL, win count, average duration, and best/worst performers for that batch, rather than flooding the list with dozens of individual lines. A **CLEAR** button wipes the closed-trade history for the session.
+A running history of closed trades, most recent first — with one exception: a loss-absorption card stays pinned to the top for as long as its underlying position is still open, since that card keeps updating as new cuts land and shouldn't get buried under unrelated closes on other positions. Once that position actually closes, its card drops back into normal chronological order with everything else. Trades from the same batch event get grouped into rollup cards (Period Rollup, Force Rollup, Cascade, Swap, Funding, etc.) showing net PnL, win count, average duration, and best/worst performers for that batch, rather than flooding the list with dozens of individual lines. A **CLEAR** button wipes the closed-trade history.
+
+Closed trades are stored in the browser's IndexedDB (not localStorage), separately for pseudo and live mode. Trades saved by older versions in localStorage move across automatically the first time the bot loads. If IndexedDB isn't available in your browser, the bot falls back to localStorage.
+
+How old trades roll up depends on **Keep Old Records** (Config > Sizing):
+- **On (default):** every trade stays as its own card until it is older than **Max Record Age** (7 days by default). Older trades, and older Force Rollups, fold into the single Period Rollup card. It is checked on every trade close and every 10 minutes. A trade with no recorded close time counts as old. With a busy book, 7 days can mean a long list of cards.
+- **Off:** the newest 100 trades stay as individual cards and everything older folds into the Period Rollup.
+
+Switching Keep Old Records off resumes the 100-trade cap, so the next close rolls up everything beyond the newest 100.
 
 In live mode, the headline PnL on a closed-trade card is Bybit's own reported
 figure for that close, not a locally calculated estimate. The Funding line
