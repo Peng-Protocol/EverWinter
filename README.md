@@ -13,6 +13,7 @@
 | `PsychoWinter.html` | Shorts-only reactive approach standalone bot |
 | `PsychoChaser.html` | Longs-only reactive approach standalone bot |
 | `ChartWinter.html` | Chart and market scan tool |
+| `ProofWinter.html` | Checks a PseudoWinter positions export against Bybit's k-lines and charts each entry and exit |
 | `plugins/modes/EverWinter.html` | Live trading plugin for PseudoWinter |
 | `plugins/modes/SunChaser.html` | Live trading plugin for PseudoChaser |
 | `plugins/strategies/Breakout.html` | Proactive entry plugin for both Pseudo bots |
@@ -81,6 +82,8 @@ Changes take effect immediately and are persisted to localStorage automatically.
 | **Gains Factor** (`gainsLockFactor`) | Profit target as a multiple of entry margin. Same scale as Drawdown Factor. |
 | **Manual Halt** | Button (Halt tab) that blocks all new position entry indefinitely until manually lifted. Independent of Drawdown Throttle and Gains Lock — overrides both and doesn't stack with either. |
 | **Ticker Cooldown** (`bulkTickerCooldownHours`) | How long the bot reuses a cached bulk ticker fetch before hitting the API again (default 12h). The bulk list only says which symbols exist. |
+| **Keep Old Records** (`keepOldRecords`, default **on**) | Keeps closed trade cards until they are older than **Keep For**, instead of capping them at 50; off keeps only the newest 50 ([Closed trade storage](#closed-trade-storage)). |
+| **Keep For** (`keepRecordDays`, default **7**, 1 to 90) | Shown with Keep Old Records on: how many days a closed trade card is kept before it folds into the roll-up card. |
 | **Whiplash Audit** (`whiplashEnabled`) | When on, the position watcher fetches 1-minute klines near TP and near SL to confirm whether price spiked through either between watcher cycles. The SL audit (PseudoWinter 1.6.8 / PseudoChaser 1.6.9) uses the same proximity rule and 5-minute delay as the TP audit, with its own `_whiplashSlScheduled` flag, and closes at the SL price if a candle high (Winter) or low (Chaser) reached it. It aborts if the SL moved or cleared before the check ran. |
 | **Whiplash Proximity** (`whiplashProximityPct`) | How close (%) to the TP or SL price triggers the kline audit. One setting drives both, and it also drives the cond. order audit against target and worst case. |
 | **Max Gap Audit** (`gapMaxHours`, default **48**, 1 to 48) | The longest gap the [gap audit](#gap-audit) replays, for positions and sim cond. orders; a longer gap is capped to its last N hours and the audit logs that it was capped. PseudoWinter 1.7.0 / PseudoChaser 1.7.1. |
@@ -121,9 +124,9 @@ The stats panel shows session-level metrics since the page was last loaded or st
 
 ### Actions Dropdown
 
-- **Export** — Downloads current bot state (config, positions, closed trades, ban list) as a `.json` file. Breakout's state (`boRedo`, `boClosedMark`, `boGray`, `boWhite`, plus its `boEnabled`, `boTop`, `boBottom`, `boGroups`, `boInvTop`, `boInvBottom`, `boScanN`, `boValidH`, `boMaxRetry`, `boMaxBundles` and `boLifeMins` settings; pending bundles and single conds. are in `condOrders`) sits in the config and travels with it.
+- **Export** — Downloads current bot state (config, positions, closed trades, ban list) as a `.json` file. Breakout's state (`boRedo`, `boClosedMark`, `boGray`, `boWhite`, plus its `boEnabled`, `boTop`, `boBottom`, `boGroups`, `boInvTop`, `boInvBottom`, `boInvDef`, `boScanN`, `boValidH`, `boMaxRetry`, `boMaxBundles` and `boLifeMins` settings; pending bundles and single conds. are in `condOrders`) sits in the config and travels with it.
 - **Import** — Restores state from a previously exported `.json` file: config fields merge field by field and positions are replaced wholesale. A 5s debounce prevents accidental double-imports, and config keys that no longer belong to a loaded feature are dropped. ([more](#general-details))
-- **Clear Closed Trades** — Wipes the closed trades list, resets session stats, and clears the 6hr drawdown/gains-lock rolling PnL windows. Open positions are unaffected.
+- **Clear Closed Trades** — Wipes the closed trades list (the cards in IndexedDB too), resets session stats, and clears the 6hr drawdown/gains-lock rolling PnL windows. Open positions are unaffected.
 - **Clear All** — Full reset. All positions, trades, stats, and config are wiped (config reverts to defaults).
 - **Bail All Positions & Cond. Orders** — Cancels every pending cond. order, then closes every open position at the mark price (the **BAIL** badge). Shown whenever a position or a cond. order exists, so pending cond. orders can be bailed with no position open.
 
@@ -147,7 +150,7 @@ The log keeps the latest 300 entries in memory and in localStorage, dropping the
 
 The trades panel shows a card for each closed trade, newest first, with a close-reason badge: **TP**, **SL**, **FORCE** (runtime limit), **BAIL** (drawdown throttle bail), or a plugin's own label. The simulation bots also show estimated fees on each card, and Net PnL, win/loss and the drawdown and gains windows are net of them. ([more](#general-details))
 
-**Roll-up card**: when the closed trades list exceeds 50 entries, the oldest are compacted into a single roll-up card showing their net PnL, trade count, and the date range they cover. The roll-up is not a trade — it is a historical summary. In the PnL chart, the roll-up's net value acts as a baseline offset applied to every plotted point.
+**Roll-up card**: closed trades older than **Keep For** (7 days by default) are compacted into a single roll-up card showing their net PnL, trade count, and the date range they cover; with **Keep Old Records** off, everything past the newest 50 is compacted instead. The roll-up is not a trade — it is a historical summary. In the PnL chart, the roll-up's net value acts as a baseline offset applied to every plotted point.
 
 **PnL chart**: click the **PNL CHART** bar below the header to expand a cumulative PnL line chart, green when the net result is positive and red when negative. It only appears once at least 2 individual trades are closed. ([more](#general-details))
 
@@ -196,7 +199,9 @@ An optional entry filter: the **Groups** toggle (`boGroups`, default **on**; off
 - **Entry order**: each group of two or more is scored a third each for its size (against the largest group), its **strength** (average correlation, against the strongest; inverse correlation never counts) and its volume correlation (against the highest, a negative one counting as zero), size breaking ties. Entries come from the best group first, most strongly linked tickers first (a ticker's average correlation with the rest of its group), then the next group, and a ticker in several groups is entered once, from its best-ranked group. With no volume data the order falls back to size and strength, and retries still go first and ignore the groups.
 - **Inverse sets**: for each group of two or more, the tickers that move *against* it as a whole (`con Alpha`): the members' standardised moves are added into one **combined move**, every ticker outside the group is correlated with it (recency-weighted like everything else), and a ticker joins the set when that correlation is **-50% or worse** (`CON_MAX`) **and** it is negative to **at least half** of the members, so one fluke member cannot carry it. A set takes **two or more** tickers (a single inverse ticker is not listed, up to 25 are kept, and a ticker can be in the inverse sets of several groups and in a group of its own), and the combined move amplifies weak links (5 members at 60%: a ticker averaging -45% to each member reads about -55%). The members of one set share an opponent, not a move (two tickers each -60% to a group are only about +36% to each other), so a set is not a correlation group and is not scored as one.
 - **Validity**: **Validity hours** (default 4, 0 to 168) is how long a **sample** (one scan: its groups and inverse sets) is kept; 0 keeps only the newest, and at most 48 are held. A scan is taken on **every batch**, whatever the slots or limits, and joins the samples already held, and any older than Validity hours is expunged at the start of the next batch (a scan with fewer than two usable tickers adds none). Entries and the inverse table use **every sample still held**: the newest sample's order goes first, then each older sample's tickers not yet in the list, so a ticker enters once, under its newest sample (an older sample's age shows in the entry reason) and a set found an hour ago stays usable when the latest scan finds none.
-- **Group table**: under the live readout, each group with its ticker count, average correlation and volume correlation, strongest first, the highlighted row being where entries come from first; hover a name (click or tap to pin) for its tickers, each with its correlation to the rest of the group (price · volume) and its other groups. The `Inverse set` table below lists the sets of **every** held sample (`con Alpha`, an older sample's set carrying its age, e.g. `con Alpha · 2h00m`) with ticker count and average correlation to the group, most inverse first; hover a set (click or tap to pin) for each ticker's correlation to the group, how many members it is negative to, its strongest member link and its own groups. The group table shows the newest sample, the line above it says when that sample was made, when it expires and how many are held (with the oldest one's age), and the tables survive a reload (expired samples are dropped on load).
+- **Summaries**: under the live readout, **Positive** and **Inverse** each have a summary of the number of groups (or sets), the average tickers per group, the largest by name, the best correlation and the one favoured for entry. Positive covers the newest sample and Inverse every held sample. The favoured inverse set is the one of the best-ranked group that has one, and shows only with Inversion on.
+- **Lists**: a chevron under each summary opens its list. The group list gives each group's ticker count, average correlation and volume correlation, strongest first, the highlighted row being where entries come from first; hover a name (click or tap to pin) for its tickers, each with its correlation to the rest of the group (price · volume) and its other groups. The `Inverse set` list gives the sets of **every** held sample (`con Alpha`, an older sample's set carrying its age, e.g. `con Alpha · 2h00m`) with ticker count and average correlation to the group, most inverse first, and hovering a set (click or tap to pin) shows each ticker's correlation to the group, how many members it is negative to, its strongest member link and its own groups.
+- **Samples line**: the line above says when the newest sample was made, when it expires and how many are held (with the oldest one's age), and the lists survive a reload (expired samples are dropped on load).
 - **Counter**: a small line under **LIVE** reads `N filtered / N remaining`: the tickers graylisted as stablecoins or illiquid against the eligible tickers still left.
 
 - **Logs**: each scan logs one line of numbers, `Scan 100 · filtered 0 stable / 0 illiq / 1 unusable · 91 in 14 groups · inverse 2 (links 7, failed 5, best -62%) · 12 samples, oldest 3h40m of 4h`, where `inverse` is the sets found, `links` the ticker-group pairs at -50% or worse, `failed` those that missed the half-of-members rule and `best` the strongest link (`links 0` = nothing came close, `links 7, failed 7` = close but too scattered); a scan with under two usable tickers logs `Scan 100: 1 usable, no new sample`. A batch that places nothing logs why once per change of reason (`Skipped: max positions 5/5`, `Skipped: no free slot (30/30 bundles, 0 host slots)` or `Skipped: drawdown halt / gains lock`). Each placed bundle logs one short line, `SNXX: top +4.03% | TP 24.44% SL 24.16% | INV con Psi -74%` (edge moves, TP / SL ROI, `retry N`, `INV` and the group, an older sample's age last), and the host's own `[CND]` line carries the price, target and worst case.
@@ -205,7 +210,7 @@ Defaults: **on**, 100 tickers, 4 hours. With Groups on and no group of two or mo
 
 ### Inversion
 
-An optional test feature: the **Inversion** buttons **Top** and **Bottom** (`boInvTop`, `boInvBottom`, default **neither selected = off**, shown with Groups on). They look like the [Edges](#edges) buttons, but each toggles freely, so both can be off.
+An optional test feature: the **Inversion** buttons **Top** and **Bottom** (`boInvTop`, `boInvBottom`, default **Bottom** for PseudoChaser and **Top** for PseudoWinter, neither selected = off, shown with Groups on). They look like the [Edges](#edges) buttons, but each toggles freely, so both can be off. A config saved before 1.43.1 with neither selected gets that default once on load.
 
 - **Off**: inverse correlation is **view only**. It never counts towards a group's strength or rank, and never decides which tickers are entered.
 - **An edge selected**: the tickers of a group's inverse set are entered too, at the edge(s) chosen here, **independent of the regular Edges**: Top = a single top cond., Bottom = a single bottom cond., both = a bundle like every other two-edge ticker. Group rank is unchanged. A config saved with the earlier On / Off toggle (`boInvert`) is converted once: On becomes the opposite edge(s) of the regular Edges (both selected stays both), and `boInvert` is deleted.
@@ -265,7 +270,7 @@ Each setting's explanation sits behind a circled **!** button next to it (click 
 | **Breakout Mode** (`boEnabled`, default on) | Master on/off. Off = no new bundles, and the pending ones are cancelled. |
 | **Edges** (`boTop` / `boBottom`, default Chaser Top, Winter Bottom) | Which orders a ticker gets: both for a bundle, one for a single regular cond. At least one stays on ([Edges](#edges)). |
 | **Groups** (`boGroups`, default **on**) | Enter only from groups of tickers that move alike; off = random tickers ([Groups](#groups)). |
-| **Inversion** (`boInvTop`, `boInvBottom`, default **neither = off**) | Shown with Groups on: also enter the tickers inverse to a group at the selected edge(s), independent of the regular Edges (both: bundles); a ticker in both roles enters on its stronger correlation, and the role holding fewer standing bundles goes first ([Inversion](#inversion)). |
+| **Inversion** (`boInvTop`, `boInvBottom`, default **Bottom** on PseudoChaser, **Top** on PseudoWinter; neither = off) | Shown with Groups on: also enter the tickers inverse to a group at the selected edge(s), independent of the regular Edges (both: bundles); a ticker in both roles enters on its stronger correlation, and the role holding fewer standing bundles goes first ([Inversion](#inversion)). |
 | **Scan tickers** (`boScanN`, default **100**, 10 to 300) | Shown with Groups on: how many random tickers get their 24 candles fetched and grouped per scan. |
 | **Validity hours** (`boValidH`, default **4**, 0 to 168) | Shown with Groups on: how long a scan sample is kept before it is expunged. A scan joins the samples on every batch, and entries and the inverse table use all samples still held; 0 = only the newest ([Validity](#groups)). |
 | **Max bundles** (`boMaxBundles`, default **30**, 1 to 100) | How many tickers hold a bundle or cond. at once, one slot each, within the host's **Max Cond. Orders**. A new value is used from the next batch. |
@@ -315,6 +320,12 @@ The dropped keys cover both the bot and any installed plugin, and the cleanup al
 #### Trade cards
 
 **BAIL** cancels every pending cond. order and closes every open position immediately (a reason with no registered label shows its raw name). Fees are 0.02% maker on entry and DCA fills and 0.055% taker on the close (`FEE_MAKER_PCT`, `FEE_TAKER_PCT`), with live positions skipped. One close in three is then multiplied by a random 2–3×, skewed higher as the session win rate rises (about 2.25× on average at 0%, 2.75× at 100%), and the other two pay the flat fee.
+
+#### Closed trade storage
+
+Closed trade cards live in IndexedDB (`pw_v1_trades` / `pc_v1_trades`, object store `trades`, one row per card with the roll-up card included), and localStorage keeps only the cards IndexedDB hasn't confirmed yet. Writes are batched about 1.5 s after a save and flushed when the page is hidden, so a close right before a reload isn't lost.
+
+On load the two are merged by card id, so a save from an older version, which holds every card in localStorage, moves over on its own. If IndexedDB is unavailable the bot logs a `[REC]` warning and keeps the newest 50 cards in localStorage as before. It needs PseudoWinter 1.29.0 / PseudoChaser 1.25.0.
 
 #### Conditional orders
 
@@ -394,7 +405,7 @@ These sit in the bot's config and travel with an export, except the saved group 
 | **Settled mark** (`boClosedMark`) | `closedAt` of the newest closed trade already settled. |
 | **Graylist / Whitelist** (`boGray` / `boWhite`) | Symbol → epoch ms, held one week. |
 | **Edges** (`boTop`, `boBottom`) | Two booleans. |
-| **Groups and retries** (`boGroups`, `boInvTop`, `boInvBottom`, `boScanN`, `boValidH`, `boMaxRetry`) | Three booleans and three numbers. |
+| **Groups and retries** (`boGroups`, `boInvTop`, `boInvBottom`, `boInvDef`, `boScanN`, `boValidH`, `boMaxRetry`) | Three booleans and four numbers; `boInvDef` marks that the Inversion default has been applied once. |
 | **Bundles and conds.** (in `condOrders`) | The host's order records with tag `breakout`, kind `top` / `bottom` and a `candidate` carrying the position's stamps and `_tpPct` / `_slPct`: bundle `bo` for a pair, no bundle (and `candidate._boOne`) for a single-edge cond. |
 
 Settings from earlier versions that this one no longer uses (`boInvert`, the Inversion on / off toggle, converted to the two edge buttons on load, `boFund` and `boChg` (entry sorting, replaced by Groups), `boBoth`, `boWhip`, `boCont`, `boFundHigh`, `boFundLow`, `boFundHi`, `boFundLo`, `boFundCull`, `boPollSec`, `boWinH`, `boBreaks`, `boWatch`, the older retry store `boRetry`, and the older scoring, flow and tally stores) are deleted from a saved config on load; `boMaxWatch` is carried over as `boMaxBundles` first. Cond. orders left by earlier versions (tags `whipsaw`, `continuation`, `whipsaw + continuation`, or `breakout` with no bundle and no `_boOne` stamp) are cancelled on load. A closed trade carrying the old `_boVol`, `_boHist`, `_boWhip` or `_boCont` fields keeps them, and they are ignored.
@@ -415,7 +426,7 @@ Breakout keeps its state in the bot's config (`pw_v1` / `pc_v1`), except the gro
 
 | Key | Contents |
 |---|---|
-| `pw_v1` | PseudoWinter: cfg, positions, sess, closedTrades, bot timestamps, symbolBanlist, condOrders |
+| `pw_v1` | PseudoWinter: cfg, positions, sess, closedTrades (only the cards IndexedDB hasn't confirmed yet), bot timestamps, symbolBanlist, condOrders |
 | `pw_v1_log` | PseudoWinter activity log (capped at 300 entries) |
 | `__pw_plugins_v1` | PseudoWinter plugin manifest: per plugin its id, name, version, load-order and conflict metadata, `idb: true` and the source size. An entry stays whole until IndexedDB has returned its source on a later boot (see **Plugin source storage**) |
 | `pc_v1` | PseudoChaser: same structure as pw_v1 |
@@ -423,6 +434,7 @@ Breakout keeps its state in the bot's config (`pw_v1` / `pc_v1`), except the gro
 | `pw_v1_bo_groups` / `pc_v1_bo_groups` | Breakout's group scan samples: a layout version and the newest samples that fit 300 KB (older ones are left out of the save, not out of memory), each with its time, its groups (name, ticker count, average and volume correlation, each ticker's correlation and its correlation with the rest of the group as a whole), its inverse sets and its inverse counts; every sample but the newest is saved without per-ticker volume figures. Restored on load when Groups is on and the layout version matches (an older layout is dropped), with expired samples expunged; deleted when Groups is turned off; not part of an export, and a full reset leaves it (the next scan adds to it) |
 | `__pc_plugins_v1` | PseudoChaser plugin manifest, same structure as `__pw_plugins_v1` |
 | IndexedDB `__ew_plugins_pseudowinter` / `__ew_plugins_pseudochaser` | Plugin sources (object store `src`, keyed by plugin id), one database per bot. Not localStorage, so outside its quota |
+| IndexedDB `pw_v1_trades` / `pc_v1_trades` | Closed trade cards (object store `trades`, keyed by card id, the roll-up card included), one database per bot. Not localStorage, so outside its quota |
 | `__ew_shared_v1` | Cross-tab shared registry for small caches: `watchTickers`, `klines_1h`, heartbeats (`hb_chaser`/`hb_winter`) and open symbols (`pos_chaser`/`pos_winter`). Capped at 200 KB, trimming oldest first; the large datasets move through the corridor |
 | `__ew_xm_<type>_<bot>` | Corridor manifest for one in-flight handover (id, timestamp, packet count, size, checksum). Deleted when the last packet is confirmed; normally absent |
 | `__ew_xp_<type>_<bot>_<n>` | One corridor packet (up to 40,000 characters), deleted once the receiver confirms it. At most 4 exist at once; normally absent |

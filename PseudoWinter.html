@@ -19,7 +19,7 @@ Copyleft 2026 Peng Protocol — PseudoWinter fork
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>🌑 PSEUDOWINTER v1.28.1 — Pseudo Mainnet Sim</title>
+<title>🌑 PSEUDOWINTER v1.29.0 — Pseudo Mainnet Sim</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Overpass:wght@300;400;600;700&display=swap" rel="stylesheet">
@@ -580,7 +580,7 @@ input[type=range]:disabled { opacity: .3; cursor: not-allowed; }
   <div class="topbar">
     <div>
       <div class="logo-mark"><span x-text="themeEmoji"></span> <span x-text="appName"></span></div>
-      <div class="logo-sub">Pseudo Mainnet Sim · v1.28.1 · No Real Orders</div>
+      <div class="logo-sub">Pseudo Mainnet Sim · v1.29.0 · No Real Orders</div>
     </div>
     <!-- ── PC-ONLY OVERLAY-MENU BUTTONS (hidden on mobile; mobile keeps its own tab bar below) ── -->
     <div class="topbar-menu-btns">
@@ -728,6 +728,20 @@ input[type=range]:disabled { opacity: .3; cursor: not-allowed; }
               <input type="range" min="1" max="10" step="1" x-model.number="cfg.schedMaxConcurrent" @change="persist()">
               <div class="lbl" style="margin-top:6px">Slice Budget <b x-text="(cfg.schedSliceMs??8)+'ms'"></b></div>
               <input type="range" min="2" max="30" step="1" x-model.number="cfg.schedSliceMs" @change="persist()">
+            </div>
+
+            <!-- Keep Old Records -->
+            <div class="g" style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border)">
+              <label class="tog">
+                <div class="tog-t" :class="cfg.keepOldRecords?'on':''" @click="cfg.keepOldRecords=!cfg.keepOldRecords;persist()"><div class="tog-k"></div></div>
+                <span class="tog-l">Keep Old Records</span>
+              </label>
+              <div style="font-size:9px;color:var(--text-lo);margin-top:2px;line-height:1.5">Keeps closed trade cards until they age past the time below, then rolls them up (off: newest 50 only).</div>
+              <div x-show="cfg.keepOldRecords" style="margin-top:6px">
+                <div class="lbl">Keep For <b x-text="(cfg.keepRecordDays||7)+((cfg.keepRecordDays||7)===1?' day':' days')"></b></div>
+                <input type="range" min="1" max="90" step="1" x-model.number="cfg.keepRecordDays" @change="persist()">
+              </div>
+              <div style="font-family:var(--mono);font-size:9px;color:var(--text-lo);margin-top:3px" x-text="(void tick, _recTxt())"></div>
             </div>
 
             <!-- Leader/Follower -->
@@ -1720,10 +1734,82 @@ const PSEUDOWINTER_DEFAULT_CFG = Object.freeze({
     gainsLockEnabled: false, // halt new entries when 6hr rolling PnL ≥ +(factor × entry margin)
     gainsLockFactor: 1, // profit factor as multiple of entry margin
     gainsLockHours: 6, // how long the gains lock lasts (hours)
+    keepOldRecords: true, // keep closed trade cards until they are older than keepRecordDays (stored in IndexedDB); off = the newest 50 cards
+    keepRecordDays: 7, // how long closed trade cards are kept before they fold into the roll-up card
   });
 
 function defaultBotConfig() {
   return { ...PSEUDOWINTER_DEFAULT_CFG };
+}
+
+// ─── KEEP OLD RECORDS: closed trade cards live in IndexedDB ───
+// Database = the bot's storage key + '_trades', one row per card (the roll-up card included). localStorage only holds the cards IndexedDB has not confirmed yet,
+// so a close right before a reload is not lost. With Keep Old Records on, cards are kept for cfg.keepRecordDays and only older ones fold into the roll-up card;
+// off (or IndexedDB unavailable) the old model applies: the newest 50 cards.
+const REC = { db: null, loaded: false, synced: false, failed: false, known: new Set(), timer: 0, busy: false, dirty: false, err: '' };
+const recClone = t => JSON.parse(JSON.stringify(t));
+const recId = t => 'rc_' + (t.closedAt || Date.now()) + '_' + Math.random().toString(36).slice(2, 7);
+const recOpen = name => new Promise((res, rej) => {
+  if (!window.indexedDB) { rej(new Error('IndexedDB is not available')); return; }
+  const rq = indexedDB.open(name, 1);
+  rq.onupgradeneeded = () => { if (!rq.result.objectStoreNames.contains('trades')) rq.result.createObjectStore('trades', { keyPath: 'id' }); };
+  rq.onsuccess = () => res(rq.result);
+  rq.onerror = () => rej(rq.error || new Error('open failed'));
+  rq.onblocked = () => rej(new Error('open blocked by another tab'));
+});
+const recAll = db => new Promise((res, rej) => { const rq = db.transaction('trades', 'readonly').objectStore('trades').getAll(); rq.onsuccess = () => res(rq.result || []); rq.onerror = () => rej(rq.error || new Error('read failed')); });
+const recApply = (db, puts, dels) => new Promise((res, rej) => {
+  const tx = db.transaction('trades', 'readwrite'), st = tx.objectStore('trades');
+  for (const o of puts) st.put(o);
+  for (const id of dels) st.delete(id);
+  tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error || new Error('write failed')); tx.onabort = () => rej(tx.error || new Error('write aborted'));
+});
+// Folds a list of cards into the roll-up card (the same figures _compactClosedTrades keeps), merged with the existing roll-up card if there is one.
+function recRoll(existing, list) {
+  let count = 0, netPnl = 0, totalMargin = 0, wins = 0, winPnlSum = 0, lossPnlSum = 0, dcaSum = 0, durSum = 0;
+  let bestRoi = null, worstRoi = null, bestPnl = null, worstPnl = null, openedAt = null, closedAt = null;
+  const symCounts = {};
+  const ext = (sym, pnlPct, totalPnl) => {
+    if (!bestRoi || pnlPct > bestRoi.pnlPct) bestRoi = { sym, pnlPct };
+    if (!worstRoi || pnlPct < worstRoi.pnlPct) worstRoi = { sym, pnlPct };
+    if (!bestPnl || totalPnl > bestPnl.totalPnl) bestPnl = { sym, totalPnl };
+    if (!worstPnl || totalPnl < worstPnl.totalPnl) worstPnl = { sym, totalPnl };
+  };
+  const span = (oa, ca) => { if (oa != null && (!openedAt || oa < openedAt)) openedAt = oa; if (ca != null && (!closedAt || ca > closedAt)) closedAt = ca; };
+  const r = existing && existing.rollup;
+  if (r) {
+    const rc = r.count || 0;
+    count += rc; netPnl += r.netPnl || 0; totalMargin += r.totalMargin || 0; wins += r.wins || 0;
+    if (r.winPnlSum != null || r.lossPnlSum != null) { winPnlSum += r.winPnlSum || 0; lossPnlSum += r.lossPnlSum || 0; }
+    else if ((r.netPnl || 0) >= 0) winPnlSum += r.netPnl || 0; else lossPnlSum += Math.abs(r.netPnl || 0);
+    dcaSum += (r.avgDcaStage || 0) * rc; durSum += (r.avgDuration || 0) * rc;
+    (r.tickers || []).forEach(raw => { const m = String(raw).match(/^(.+?)\u00d7(\d+)$/), sym = m ? m[1] : raw, n = m ? parseInt(m[2]) : 1; symCounts[sym] = (symCounts[sym] || 0) + n; });
+    if (r.bestByRoi) ext(r.bestByRoi.sym, r.bestByRoi.pnlPct, r.bestByRoi.totalPnl ?? 0);
+    if (r.worstByRoi) ext(r.worstByRoi.sym, r.worstByRoi.pnlPct, r.worstByRoi.totalPnl ?? 0);
+    if (r.bestByPnl && (!bestPnl || r.bestByPnl.totalPnl > (bestPnl ? bestPnl.totalPnl : -Infinity))) bestPnl = r.bestByPnl;
+    if (r.worstByPnl && (!worstPnl || r.worstByPnl.totalPnl < (worstPnl ? worstPnl.totalPnl : Infinity))) worstPnl = r.worstByPnl;
+    span(r.openedAt, r.closedAt);
+  }
+  for (const t of list) {
+    const sym = String(t.symbol || '?').replace('USDT', '');
+    symCounts[sym] = (symCounts[sym] || 0) + 1;
+    const tp = t.totalPnl ?? t.pnl ?? 0, pp = t.pnlPct ?? 0;
+    count++; netPnl += tp; totalMargin += t.margin ?? 0;
+    if (tp >= 0) winPnlSum += tp; else lossPnlSum += Math.abs(tp);
+    wins += tp > 0 ? 1 : 0; dcaSum += t.dcaStage ?? 0; durSum += t.duration ?? 0;
+    ext(sym, pp, tp);
+    span(t.closedAt && t.duration ? t.closedAt - t.duration : t.closedAt, t.closedAt);
+  }
+  return {
+    id: 'period_rollup_' + Date.now(), reason: 'period-rollup', closedAt, totalPnl: netPnl,
+    rollup: {
+      count, netPnl, totalMargin, wins, winPnlSum, lossPnlSum,
+      netRoi: totalMargin > 0 ? (netPnl / totalMargin) * 100 : 0,
+      avgDcaStage: count > 0 ? dcaSum / count : 0, avgDuration: count > 0 ? durSum / count : 0,
+      tickers: Object.entries(symCounts).map(([k, n]) => n > 1 ? `${k}\u00d7${n}` : k),
+      bestByRoi: bestRoi, worstByRoi: worstRoi, bestByPnl: bestPnl, worstByPnl: worstPnl, openedAt, closedAt,
+    },
+  };
 }
 
 function pw() { return {
@@ -2188,6 +2274,7 @@ function pw() { return {
     try {
       document.getElementById('pw-load-status').textContent = 'LOADING SAVED STATE...';
       this.loadSaved();
+      this._recInit(); // trade cards: merge IndexedDB with what localStorage held
       this._pruneRetiredCfg();
       if (this.cfg.mktWatchEnabled === undefined) this.cfg.mktWatchEnabled = true;
       if (this.cfg.mktWatchSize === undefined) this.cfg.mktWatchSize = 5;
@@ -2386,8 +2473,86 @@ function pw() { return {
     }
   },
 
+  // ── KEEP OLD RECORDS (see REC above) ──
+  _recOn() { return this.cfg.keepOldRecords !== false && !REC.failed; },
+  _recDays() { const v = Number(this.cfg.keepRecordDays); return Number.isFinite(v) && v > 0 ? Math.max(1, Math.min(90, Math.round(v))) : 7; },
+  _recTxt() {
+    const all = this.closedTrades || [], n = all.filter(t => t && t.reason !== 'period-rollup').length, ru = all.find(t => t && t.reason === 'period-rollup');
+    const where = REC.failed ? 'IndexedDB unavailable, newest 50 kept' : REC.loaded ? 'stored in IndexedDB' : 'loading IndexedDB';
+    return n + ' card' + (n === 1 ? '' : 's') + (ru ? ' + ' + ((ru.rollup && ru.rollup.count) || 0) + ' rolled up' : '') + ' · ' + where;
+  },
+  // Cards older than the cutoff fold into the roll-up card; nothing else is trimmed.
+  _recCompact() {
+    const cut = Date.now() - this._recDays() * 86400000;
+    const ind = (this.closedTrades || []).filter(t => t && t.reason !== 'period-rollup');
+    const old = ind.filter(t => { const ts = t.closedAt ?? t.time; return ts != null && ts < cut; });
+    if (!old.length) return;
+    const gone = new Set(old), keep = ind.filter(t => !gone.has(t)).sort((a, b) => (b.closedAt ?? b.time ?? 0) - (a.closedAt ?? a.time ?? 0));
+    this.closedTrades = [...keep, recRoll((this.closedTrades || []).find(t => t && t.reason === 'period-rollup'), old)];
+  },
+  // localStorage keeps only the cards IndexedDB has not confirmed yet (and every card while IndexedDB is not in use).
+  _recPayloadTrades() {
+    return REC.db && REC.synced && !REC.failed ? (this.closedTrades || []).filter(t => t && !REC.known.has(t.id)) : this.closedTrades;
+  },
+  _recQueue() { if (!REC.loaded) return; clearTimeout(REC.timer); REC.timer = setTimeout(() => this._recFlush(), 1500); },
+  // Writes what changed since the last flush: new cards (and the newest five again, in case they were stamped after the first write) and the removal of cards that left closedTrades.
+  async _recFlush() {
+    if (!REC.db || !REC.loaded || REC.failed) return;
+    if (REC.busy) { REC.dirty = true; return; }
+    REC.busy = true;
+    try {
+      do {
+        REC.dirty = false;
+        const cur = this.closedTrades || [], ids = new Set(), puts = [];
+        cur.forEach((t, i) => {
+          if (!t) return;
+          if (t.id == null) t.id = recId(t);
+          ids.add(t.id);
+          if (!REC.known.has(t.id) || i < 5) puts.push(recClone(t));
+        });
+        const dels = [...REC.known].filter(id => !ids.has(id));
+        if (puts.length || dels.length) await recApply(REC.db, puts, dels);
+        dels.forEach(id => REC.known.delete(id)); puts.forEach(o => REC.known.add(o.id));
+        REC.synced = true; REC.err = '';
+      } while (REC.dirty);
+    } catch (e) {
+      if (REC.err !== e.message) { REC.err = e.message; this.log(`[REC] ⚠ IndexedDB write failed (${e.message}) — trade cards stay in localStorage`, 'warn'); }
+      REC.synced = false; // cards go back into the localStorage save until a write succeeds
+    } finally { REC.busy = false; }
+  },
+  // Opens the database and merges it with what localStorage handed loadSaved (an older save holds every card, a newer one only the unconfirmed ones).
+  // A roll-up card is one running total, so the one with the larger count wins; a card at or before the roll-up's last close is already counted in it and is dropped.
+  async _recInit() {
+    try {
+      REC.db = await recOpen(LS_KEY + '_trades');
+      const rows = await recAll(REC.db), byId = new Map(); let ru = null;
+      const take = t => {
+        if (!t || typeof t !== 'object') return;
+        if (t.reason === 'period-rollup') { if (!ru || ((t.rollup && t.rollup.count) || 0) > ((ru.rollup && ru.rollup.count) || 0)) ru = t; return; }
+        if (t.id == null) t.id = recId(t);
+        byId.set(t.id, t);
+      };
+      rows.forEach(take); (this.closedTrades || []).forEach(take);
+      const edge = ru && ru.rollup && ru.rollup.closedAt;
+      const ind = [...byId.values()].filter(t => !(edge && (t.closedAt ?? t.time ?? Infinity) <= edge)).sort((a, b) => (b.closedAt ?? b.time ?? 0) - (a.closedAt ?? a.time ?? 0));
+      this.closedTrades = ru ? [...ind, ru] : ind;
+      REC.known = new Set(rows.map(r => r.id));
+      REC.loaded = true;
+      await this._recFlush();
+      this.persist();
+      this.renderTradeFeed();
+      const flush = () => { clearTimeout(REC.timer); this._recFlush(); };
+      window.addEventListener('pagehide', flush);
+      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
+    } catch (e) {
+      REC.failed = true; REC.db = null; REC.loaded = false;
+      this.log(`[REC] ⚠ IndexedDB unavailable (${e.message}) — keeping the newest 50 trade cards in localStorage`, 'warn');
+    }
+  },
+
   // ── PERIOD ROLLUP — compacts oldest individual trades when cap is hit ──
   _compactClosedTrades() {
+    if (this._recOn()) { this._recCompact(); return; }
     const KEEP = 50;
     const individuals = this.closedTrades.filter(t => t.reason !== 'period-rollup');
     if (individuals.length <= KEEP) return;
@@ -2510,7 +2675,7 @@ function pw() { return {
       cfg: this.cfg,
       positions: this.positions,
       sess: this.sess,
-      closedTrades: this.closedTrades,
+      closedTrades: this._recPayloadTrades(),
       bot: { startTime: this.bot.startTime, lastScan: this.bot.lastScan, lastScanAt: this.bot.lastScanAt },
       symbolBanlist: this._symbolBanlist,
       potGainers: this.potGainers,
@@ -2534,6 +2699,7 @@ function pw() { return {
   persist() {
     this._pruneRetiredCfg();
     this._compactClosedTrades();
+    this._recQueue();
     // Stale/concurrent tab check: if the on-disk generation counter is ahead of ours, another writer touched this key — merge its positions in rather than overwrite.
     try {
       const onDisk = JSON.parse(localStorage.getItem(LS_KEY) || 'null');

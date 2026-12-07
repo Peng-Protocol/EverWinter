@@ -1,0 +1,775 @@
+<!--
+Copyleft 2026 Peng Protocol — ProofWinter
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+
+  ProofWinter v1.2.0
+  Corroborates a PseudoWinter positions export (Export > Positions) against Bybit's own k-lines.
+
+  For every closed trade (and every position still open) it fetches the matching 1m candles from Bybit and checks:
+    Entry   — the entry price (the first fill, not the DCA average) lies inside the candle range around the open time (±1 candle, 0.1% tolerance).
+    Exit    — the exit price lies inside the candle range around the close time (same tolerance).
+    PnL     — the sign of the price PnL agrees with the entry and exit prices for the bot's side, and the win flag agrees with the total PnL.
+    Time    — the close is after the open, neither is in the future, and the ticker was already listed when the position opened.
+  A ticker Bybit no longer lists is marked DELISTED. A position that fails any check is INVALID; one whose k-lines could not be fetched is UNVERIFIED.
+  The k-lines of each position are stored with the proof, so a saved proof can be reopened without Bybit.
+
+  Proofs are saved in IndexedDB (database proofwinter_v1): a small meta row per proof and its full results. The roll-up card of an export (trades the bot already folded together) cannot be proven and is only counted.
+  The PnL history chart above the cards is the running net PnL of every closed trade in the export (starting from the roll-up card's PnL), with the invalid and unverified trades marked.
+  Sharpe ratio (PnL history header): daily returns, annualised with sqrt(365), risk-free rate 0. Each day's return is that day's net PnL (UTC days, days without trades count as 0) over the starting balance.
+  The starting balance is inferred: Max positions (option, default 5) x the median margin of the proven trades x 1.5 (a 50% buffer); it is shown in the options. Invalid trades are left out.
+  Options (cog, top right): Show open (default off) and Columns (default 3, 1 on a phone), kept in localStorage. Every chart is drawn at the size it is shown, about a fifth of the screen high; the cards start collapsed.
+  Needs no other file. Public Bybit endpoints only, no keys.
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PROOFWINTER v1.2.0</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Overpass:wght@300;400;600;700&display=swap" rel="stylesheet">
+<style>
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; overflow: hidden; }
+:root {
+  --bg-void: #050810; --bg-deep: #080d14; --bg-panel: #0b1018; --bg-raised: #0f1620; --bg-hover: #141d2a;
+  --border: #182030; --border-hi: #243348;
+  --ice: #7ee8fa; --ice-glow: rgba(126,232,250,0.13); --ice-faint: rgba(126,232,250,0.05); --glacier: #2a4a6b;
+  --short: #ff4560; --short-dim: rgba(255,69,96,0.12); --profit: #00e5a0; --profit-dim: rgba(0,229,160,0.10);
+  --warn: #f0c060; --warn-dim: rgba(240,192,96,0.12);
+  --text-hi: #ddeef8; --text-mid: #8aaac8; --text-lo: #8aaac8;
+  --mono: 'Share Tech Mono', monospace; --ui: 'Overpass', sans-serif;
+}
+body { background: var(--bg-void); color: var(--text-hi); font-family: var(--ui); font-size: 13px; position: relative; }
+body::before { content: ''; position: fixed; inset: 0; z-index: 0; pointer-events: none;
+  background: radial-gradient(ellipse 55% 35% at 12% 18%, rgba(42,74,107,0.22) 0%, transparent 60%), radial-gradient(ellipse 35% 55% at 88% 82%, rgba(126,232,250,0.07) 0%, transparent 55%); }
+button { font: inherit; color: inherit; cursor: pointer; }
+[x-cloak] { display: none !important; }
+
+#app { position: relative; z-index: 1; height: 100%; display: flex; flex-direction: column; }
+
+/* top bar */
+.bar { flex: none; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; height: 54px; padding: 0 10px; background: rgba(8,13,20,.92); border-bottom: 1px solid var(--border); }
+.bar-mid { text-align: center; line-height: 1.15; }
+.bar-ttl { font-family: var(--mono); font-size: 17px; letter-spacing: 5px; color: var(--ice); }
+.bar-sub { font-size: 9.5px; letter-spacing: 1.2px; color: var(--text-lo); margin-top: 2px; }
+.ibtn { position: relative; width: 38px; height: 34px; display: inline-flex; align-items: center; justify-content: center; background: var(--bg-raised); border: 1px solid var(--border-hi); border-radius: 4px; color: var(--text-mid); font-size: 15px; }
+.ibtn:hover { background: var(--bg-hover); color: var(--ice); }
+.ibtn.err { color: var(--short); border-color: rgba(255,69,96,.45); }
+.badge { position: absolute; top: -6px; right: -6px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--short); color: #fff; font: 700 9px/16px var(--mono); text-align: center; }
+.bar .r { justify-self: end; display: flex; gap: 8px; }
+
+/* main */
+.main { flex: 1; min-height: 0; overflow-y: auto; padding: 22px 14px 12px; }
+.wrap { max-width: 1400px; margin: 0 auto; }
+.mod { position: relative; max-width: 640px; margin: 0 auto; background: var(--bg-panel); border: 1px solid var(--border-hi); border-radius: 8px; padding: 28px 52px 26px; }
+.mod.slim { padding: 12px 52px; }
+.help-btn { position: absolute; top: 9px; right: 9px; width: 20px; height: 20px; border-radius: 50%; border: 1px solid var(--glacier); background: transparent; color: var(--ice); font: 700 11px/1 var(--mono); }
+.help-btn.on { background: var(--ice-glow); }
+.help-txt { margin: 0 0 12px; font-size: 11.5px; line-height: 1.5; color: var(--text-mid); text-align: center; }
+.drop { display: flex; flex-direction: column; align-items: center; gap: 8px; width: min(100%, 340px); margin: 0 auto; padding: 26px 14px; border: 1.5px dashed var(--glacier); border-radius: 6px; background: var(--ice-faint); text-align: center; cursor: pointer; transition: background .15s, border-color .15s; }
+.drop.over, .drop:hover { background: var(--ice-glow); border-color: var(--ice); }
+.drop .big { font-family: var(--mono); font-size: 13px; letter-spacing: 2px; color: var(--ice); }
+.drop .small { font-size: 10.5px; color: var(--text-lo); }
+.mod.slim .drop { flex-direction: row; justify-content: center; width: fit-content; padding: 8px 24px; gap: 10px; }
+.mod.slim .drop .small { display: none; }
+.prog { margin-top: 14px; }
+.prog-bar { height: 4px; background: var(--border); border-radius: 2px; overflow: hidden; }
+.prog-bar > i { display: block; height: 100%; background: var(--ice); transition: width .2s; }
+.prog-t { display: flex; justify-content: space-between; margin-top: 6px; font-family: var(--mono); font-size: 10px; color: var(--text-mid); }
+.link { background: none; border: 0; color: var(--ice); font-family: var(--mono); font-size: 10px; letter-spacing: 1px; text-decoration: underline; }
+
+/* results */
+.res { margin-top: 16px; }
+.res-hd { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; font-family: var(--mono); font-size: 10.5px; color: var(--text-mid); margin-bottom: 8px; }
+.res-hd b { color: var(--text-hi); font-weight: 400; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.chip { font-family: var(--mono); font-size: 10px; letter-spacing: .8px; padding: 3px 9px; border-radius: 12px; border: 1px solid var(--border-hi); background: var(--bg-raised); color: var(--text-mid); }
+.chip.on { border-color: var(--ice); color: var(--ice); background: var(--ice-glow); }
+.chip.valid b { color: var(--profit); } .chip.invalid b { color: var(--short); } .chip.unverified b, .chip.delisted b { color: var(--warn); }
+.chip b { font-weight: 400; margin-left: 3px; }
+.row { background: var(--bg-panel); border: 1px solid var(--border); border-left: 3px solid var(--border-hi); border-radius: 5px; margin-bottom: 6px; }
+.row.valid { border-left-color: var(--profit); } .row.invalid { border-left-color: var(--short); } .row.unverified { border-left-color: var(--warn); }
+.row-hd { width: 100%; display: grid; grid-template-columns: 82px 1fr auto 14px; gap: 10px; align-items: center; padding: 8px 10px; background: none; border: 0; text-align: left; }
+.st { font-family: var(--mono); font-size: 9px; letter-spacing: 1px; padding: 2px 6px; border-radius: 2px; border: 1px solid; text-align: center; }
+.st.valid { color: var(--profit); border-color: rgba(0,229,160,.4); background: var(--profit-dim); }
+.st.invalid { color: var(--short); border-color: rgba(255,69,96,.45); background: var(--short-dim); }
+.st.unverified { color: var(--warn); border-color: rgba(240,192,96,.45); background: var(--warn-dim); }
+.tag { font-family: var(--mono); font-size: 8.5px; letter-spacing: 1px; padding: 1px 5px; margin-left: 5px; border-radius: 2px; border: 1px solid rgba(240,192,96,.45); color: var(--warn); background: var(--warn-dim); }
+.tag.open { border-color: rgba(126,232,250,.4); color: var(--ice); background: var(--ice-faint); }
+.sym { font-family: var(--mono); font-size: 12.5px; letter-spacing: .5px; }
+.sub { display: block; margin-top: 2px; font-family: var(--mono); font-size: 9.5px; line-height: 1.5; color: var(--text-lo); }
+.pnl { font-family: var(--mono); font-size: 11.5px; text-align: right; }
+.pnl.p { color: var(--profit); } .pnl.n { color: var(--short); }
+.chev { font-size: 14px; line-height: 1; color: var(--text-lo); transition: transform .2s; display: inline-block; }
+.chev.open { transform: rotate(90deg); color: var(--ice); }
+.row-bd { padding: 2px 10px 10px; }
+.chart { width: 100%; background: var(--bg-deep); border: 1px solid var(--border); border-radius: 4px; overflow: hidden; }
+.chart svg { display: block; width: 100%; height: auto; }
+.nochart { padding: 26px; text-align: center; font-family: var(--mono); font-size: 10.5px; color: var(--text-lo); }
+.hov { min-height: 15px; margin-top: 4px; font-family: var(--mono); font-size: 9.5px; color: var(--text-mid); }
+.chk { margin-top: 6px; font-family: var(--mono); font-size: 10px; line-height: 1.7; }
+.chk div.ok { color: var(--profit); } .chk div.bad { color: var(--short); } .chk div.na { color: var(--warn); }
+.more { display: block; margin: 8px auto 0; padding: 6px 18px; background: var(--bg-raised); border: 1px solid var(--border-hi); border-radius: 4px; font-family: var(--mono); font-size: 10px; letter-spacing: 1px; color: var(--text-mid); }
+.empty { padding: 20px; text-align: center; font-family: var(--mono); font-size: 10.5px; color: var(--text-lo); }
+
+/* grid of proof blocks, PnL history, options */
+.grid { display: grid; gap: 8px; align-items: start; }
+.grid .row { margin: 0; min-width: 0; }
+.pnlbox { margin-bottom: 12px; }
+.pnlbox .ttl { display: flex; justify-content: space-between; margin-bottom: 4px; font-family: var(--mono); font-size: 10px; letter-spacing: 1.5px; color: var(--text-mid); }
+.pnlbox .ttl b { font-weight: 400; }
+.pnlbox .ttl b.p { color: var(--profit); } .pnlbox .ttl b.n { color: var(--short); }
+.opt { margin-bottom: 16px; }
+.opt-r { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-family: var(--mono); font-size: 11.5px; letter-spacing: .5px; }
+.opt-h { margin-top: 4px; font-size: 10.5px; line-height: 1.5; color: var(--text-lo); }
+.sw { position: relative; width: 36px; height: 18px; border-radius: 9px; border: 1px solid var(--border-hi); background: var(--bg-raised); flex: none; }
+.sw::after { content: ''; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--text-lo); transition: transform .15s; }
+.sw.on { border-color: var(--ice); background: var(--ice-glow); } .sw.on::after { transform: translateX(18px); background: var(--ice); }
+.opt input.num { width: 64px; padding: 3px 6px; background: var(--bg-raised); border: 1px solid var(--border-hi); border-radius: 3px; color: var(--text-hi); font: 11.5px var(--mono); text-align: right; }
+.opt input[type=range] { width: 100%; margin-top: 8px; accent-color: #7ee8fa; }
+
+/* narrow blocks (many columns / small screens) */
+.grid.compact .row-hd { grid-template-columns: 1fr 14px; gap: 3px 6px; padding: 6px 7px; }
+.grid.compact .row-hd .st { grid-column: 1 / 3; width: fit-content; padding: 1px 4px; font-size: 8px; letter-spacing: .5px; }
+.grid.compact .row-hd .chev { grid-column: 2; grid-row: 2; }
+.grid.compact .pnl { grid-column: 1; text-align: left; }
+.grid.compact .sym { font-size: 11px; }
+.grid.compact .sub { font-size: 8.5px; }
+.grid.compact .row-bd { padding: 2px 5px 7px; }
+.grid.compact .chk { font-size: 8.5px; }
+
+/* footer */
+.foot { flex: none; height: 34px; display: flex; align-items: center; justify-content: center; }
+.foot span { font-family: var(--mono); font-size: 9px; letter-spacing: 1.5px; color: var(--text-lo); opacity: .45; text-transform: uppercase; }
+
+/* drawers */
+.veil { position: fixed; inset: 0; z-index: 40; background: rgba(0,0,0,.5); }
+.drawer { position: fixed; top: 0; bottom: 0; z-index: 41; width: min(340px, 92vw); display: flex; flex-direction: column; background: var(--bg-panel); border: 0 solid var(--border-hi); }
+.drawer.l { left: 0; border-right-width: 1px; } .drawer.rt { right: 0; border-left-width: 1px; }
+.dr-hd { flex: none; display: flex; align-items: center; justify-content: space-between; padding: 14px 14px 10px; border-bottom: 1px solid var(--border); font-family: var(--mono); font-size: 12px; letter-spacing: 3px; color: var(--ice); }
+.dr-bd { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 12px; }
+.x { background: none; border: 0; color: var(--text-lo); font-size: 18px; line-height: 1; }
+.e-item { padding: 7px 8px; margin-bottom: 6px; border: 1px solid rgba(255,69,96,.25); border-left: 3px solid var(--short); border-radius: 3px; background: var(--short-dim); }
+.e-t { font-family: var(--mono); font-size: 9px; color: var(--text-lo); }
+.e-m { margin-top: 2px; font-size: 11.5px; line-height: 1.4; color: var(--text-hi); word-break: break-word; }
+.e-c { margin-top: 2px; font-family: var(--mono); font-size: 9.5px; color: var(--text-mid); }
+.h-item { padding: 9px 10px; margin-bottom: 7px; border: 1px solid var(--border-hi); border-radius: 4px; background: var(--bg-raised); }
+.h-n { font-family: var(--mono); font-size: 11.5px; word-break: break-all; }
+.h-m { margin-top: 3px; font-family: var(--mono); font-size: 9.5px; color: var(--text-lo); line-height: 1.6; }
+.h-b { display: flex; gap: 8px; margin-top: 7px; }
+.h-b button { padding: 3px 11px; background: none; border: 1px solid var(--border-hi); border-radius: 3px; font-family: var(--mono); font-size: 9.5px; letter-spacing: 1px; color: var(--text-mid); }
+.h-b button.go { color: var(--ice); border-color: var(--glacier); } .h-b button.rm { color: var(--short); }
+
+/* flash */
+.toasts { position: fixed; top: 62px; left: 50%; transform: translateX(-50%); z-index: 60; display: flex; flex-direction: column; gap: 6px; width: min(460px, 92vw); pointer-events: none; }
+.toast { padding: 8px 12px; border: 1px solid rgba(255,69,96,.55); border-radius: 4px; background: rgba(40,10,16,.96); color: #ffd3da; font-size: 11.5px; line-height: 1.4; box-shadow: 0 4px 18px rgba(0,0,0,.5); word-break: break-word; }
+</style>
+</head>
+<body>
+<div id="app" x-data="proofWinter()" x-init="init()" x-cloak @keydown.escape.window="drawer = null">
+
+  <!-- top bar -->
+  <header class="bar">
+    <div>
+      <button class="ibtn" :class="errors.length ? 'err' : ''" @click="drawer = 'errors'; unread = 0" aria-label="Errors" title="Errors">&#9888;<span class="badge" x-show="unread > 0" x-text="unread > 99 ? '99+' : unread"></span></button>
+    </div>
+    <div class="bar-mid">
+      <div class="bar-ttl">PROOFWINTER</div>
+      <div class="bar-sub">Checks PseudoWinter trades against Bybit's own k-lines</div>
+    </div>
+    <div class="r">
+      <button class="ibtn" @click="drawer = 'options'" aria-label="Options" title="Options">&#9881;</button>
+      <button class="ibtn" @click="drawer = 'history'; loadHistory()" aria-label="Old proofs" title="Old proofs">&#9719;</button>
+    </div>
+  </header>
+
+  <!-- main -->
+  <main class="main">
+    <div class="wrap" x-ref="wrap">
+
+      <section class="mod" :class="proof ? 'slim' : ''">
+        <button class="help-btn" :class="help ? 'on' : ''" @click="help = !help" aria-label="What is this?" :aria-expanded="help">?</button>
+        <p class="help-txt" x-show="help">ProofWinter checks the trades in your PseudoWinter positions export against Bybit's real k-lines, charting where each position entered and exited and flagging any that do not hold up.</p>
+
+        <div class="drop" :class="over ? 'over' : ''" @click="$refs.file.click()" @dragover.prevent="over = true" @dragleave.prevent="over = false" @drop.prevent="over = false; onFiles($event.dataTransfer.files)">
+          <div class="big" x-text="busy ? 'PROVING…' : (proof ? 'UPLOAD ANOTHER EXPORT' : 'UPLOAD POSITIONS EXPORT')"></div>
+          <div class="small">Drop the pseudowinter_positions JSON here, or click to choose it</div>
+        </div>
+        <input type="file" x-ref="file" accept=".json,application/json" style="display:none" @change="onFiles($event.target.files); $event.target.value = ''">
+
+        <div class="prog" x-show="busy">
+          <div class="prog-bar"><i :style="'width:' + (prog.total ? Math.round(prog.done / prog.total * 100) : 0) + '%'"></i></div>
+          <div class="prog-t"><span x-text="prog.done + ' / ' + prog.total + (prog.sym ? ' · ' + prog.sym : '')"></span><button class="link" @click="stop = true">STOP</button></div>
+        </div>
+      </section>
+
+      <section class="res" x-show="proof">
+        <template x-if="proof">
+          <div>
+            <div class="res-hd">
+              <span><b x-text="proof.name"></b></span>
+              <span x-text="'exported ' + (proof.exportedAt ? fmtDT(Date.parse(proof.exportedAt)) : '—')"></span>
+              <span x-text="'side ' + proof.side"></span>
+              <span x-text="'sha256 ' + (proof.hash ? proof.hash.slice(0, 12) : '—')"></span>
+              <span x-show="proof.rolled" x-text="proof.rolled + ' older trades rolled up, not provable'"></span>
+              <span x-text="proof.saved ? 'saved' : (busy ? 'proving…' : 'not saved')"></span>
+            </div>
+            <div class="pnlbox" x-show="pnlGeo()">
+              <div class="ttl"><span>PNL HISTORY · <b :title="sharpeTip" x-text="'SHARPE ' + sharpeTxt" style="color:var(--ice)"></b></span><span x-text="pnlHov"></span><b :class="pnlNet >= 0 ? 'p' : 'n'" x-text="(pnlNet >= 0 ? '+' : '') + pnlNet.toFixed(2) + ' USDT'"></b></div>
+              <div class="chart" x-html="pnlSvg()" @mousemove="hoverPnl($event)" @mouseleave="pnlHov = ''"></div>
+            </div>
+            <div class="chips">
+              <button class="chip" :class="filter === 'all' ? 'on' : ''" @click="setFilter('all')">ALL<b x-text="sum.total"></b></button>
+              <button class="chip valid" :class="filter === 'valid' ? 'on' : ''" @click="setFilter('valid')">VALID<b x-text="sum.valid"></b></button>
+              <button class="chip invalid" :class="filter === 'invalid' ? 'on' : ''" @click="setFilter('invalid')">INVALID<b x-text="sum.invalid"></b></button>
+              <button class="chip unverified" :class="filter === 'unverified' ? 'on' : ''" @click="setFilter('unverified')">UNVERIFIED<b x-text="sum.unverified"></b></button>
+              <button class="chip delisted" :class="filter === 'delisted' ? 'on' : ''" @click="setFilter('delisted')">DELISTED<b x-text="sum.delisted"></b></button>
+              <button class="chip" x-show="opts.showOpen" :class="filter === 'open' ? 'on' : ''" @click="setFilter('open')">OPEN<b x-text="sum.open"></b></button>
+              <button class="link" style="margin-left:auto" @click="toggleAll()" x-text="allOpen ? 'COLLAPSE ALL' : 'EXPAND ALL'"></button>
+            </div>
+
+            <div class="empty" x-show="!list.length" x-text="busy ? 'Proving…' : 'Nothing in this filter.'"></div>
+            <div class="grid" :class="cardW < 300 ? 'compact' : ''" :style="'grid-template-columns:repeat(' + effCols + ',minmax(0,1fr))'">
+            <template x-for="r in list.slice(0, shown)" :key="r._k">
+              <div class="row" :class="r.status">
+                <button class="row-hd" @click="toggle(r._k)">
+                  <span class="st" :class="r.status" x-text="r.status.toUpperCase()"></span>
+                  <span>
+                    <span class="sym" x-text="r.symbol"></span><span class="tag" x-show="r.delisted">DELISTED</span><span class="tag open" x-show="r.kind === 'open'">OPEN</span>
+                    <span class="sub" x-text="subTxt(r)"></span>
+                  </span>
+                  <span class="pnl" :class="r.totalPnl == null ? '' : (r.totalPnl >= 0 ? 'p' : 'n')" x-text="r.totalPnl == null ? '' : (r.totalPnl >= 0 ? '+' : '') + r.totalPnl.toFixed(2)"></span>
+                  <span class="chev" :class="isOpen(r._k) ? 'open' : ''">&#8250;</span>
+                </button>
+                <div class="row-bd" x-show="isOpen(r._k)">
+                  <template x-if="isOpen(r._k)">
+                    <div>
+                      <div class="chart" x-html="chartSvg(r)" @mousemove="hover($event, r)" @mouseleave="hov.id = null"></div>
+                      <div class="hov" x-text="hov.id === r._k ? hov.text : ''"></div>
+                      <div class="chk">
+                        <template x-for="c in r.checks" :key="c.k">
+                          <div :class="c.ok === true ? 'ok' : (c.ok === false ? 'bad' : 'na')" x-text="(c.ok === true ? '✓ ' : (c.ok === false ? '✗ ' : '? ')) + c.msg"></div>
+                        </template>
+                      </div>
+                    </div>
+                  </template>
+                </div>
+              </div>
+            </template>
+            </div>
+            <button class="more" x-show="list.length > shown" @click="shown += 50" x-text="'SHOW MORE (' + (list.length - shown) + ')'"></button>
+          </div>
+        </template>
+      </section>
+
+    </div>
+  </main>
+
+  <footer class="foot"><span>Peng Protocol 2026</span></footer>
+
+  <!-- errors drawer (top left) -->
+  <div class="veil" x-show="drawer" @click="drawer = null" x-transition.opacity></div>
+  <aside class="drawer l" x-show="drawer === 'errors'" x-transition:enter="" @click.stop>
+    <div class="dr-hd"><span>ERRORS</span><button class="x" @click="drawer = null" aria-label="Close">&times;</button></div>
+    <div class="dr-bd">
+      <div class="empty" x-show="!errors.length">No errors.</div>
+      <template x-for="e in errors" :key="e.id">
+        <div class="e-item"><div class="e-t" x-text="fmtDT(e.ts)"></div><div class="e-m" x-text="e.msg"></div><div class="e-c" x-show="e.ctx" x-text="e.ctx"></div></div>
+      </template>
+      <button class="more" x-show="errors.length" @click="errors = []; unread = 0">CLEAR</button>
+    </div>
+  </aside>
+
+  <!-- options drawer (top right) -->
+  <aside class="drawer rt" x-show="drawer === 'options'" @click.stop>
+    <div class="dr-hd"><span>OPTIONS</span><button class="x" @click="drawer = null" aria-label="Close">&times;</button></div>
+    <div class="dr-bd">
+      <div class="opt">
+        <div class="opt-r"><span>SHOW OPEN</span><button class="sw" :class="opts.showOpen ? 'on' : ''" @click="opts.showOpen = !opts.showOpen; setOpts()" role="switch" :aria-checked="opts.showOpen" aria-label="Show open"></button></div>
+        <div class="opt-h">Lists the positions that are still open.</div>
+      </div>
+      <div class="opt">
+        <div class="opt-r"><span>MAX POSITIONS</span><input type="number" class="num" min="1" max="100" step="1" x-model.number="opts.maxPos" @change="setOpts()" aria-label="Max positions"></div>
+        <div class="opt-h">The most positions the bot holds at once, used with the margin to infer the starting balance.</div>
+      </div>
+      <div class="opt">
+        <div class="opt-r"><span>STARTING BALANCE</span><b x-text="startBalTxt" style="font-weight:400;color:var(--ice)"></b></div>
+        <div class="opt-h" x-text="startBalHint"></div>
+      </div>
+      <div class="opt">
+        <div class="opt-r"><span>COLUMNS</span><b x-text="opts.cols" style="font-weight:400;color:var(--ice)"></b></div>
+        <input type="range" min="1" max="6" step="1" x-model.number="opts.cols" @input="setOpts()" aria-label="Columns">
+        <div class="opt-h">Narrower columns draw smaller charts.</div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- old proofs drawer (top right) -->
+  <aside class="drawer rt" x-show="drawer === 'history'" @click.stop>
+    <div class="dr-hd"><span>OLD PROOFS</span><button class="x" @click="drawer = null" aria-label="Close">&times;</button></div>
+    <div class="dr-bd">
+      <div class="empty" x-show="!history.length" x-text="histErr || 'No saved proofs yet.'"></div>
+      <template x-for="h in history" :key="h.id">
+        <div class="h-item">
+          <div class="h-n" x-text="h.name"></div>
+          <div class="h-m">
+            <div x-text="'proved ' + fmtDT(h.createdAt)"></div>
+            <div x-text="h.sum.total + ' positions · ' + h.sum.valid + ' valid · ' + h.sum.invalid + ' invalid · ' + h.sum.unverified + ' unverified · ' + h.sum.delisted + ' delisted'"></div>
+            <div x-text="'sha256 ' + (h.hash ? h.hash.slice(0, 12) : '—')"></div>
+          </div>
+          <div class="h-b"><button class="go" @click="openProof(h.id)">OPEN</button><button class="rm" @click="delProof(h.id)">DELETE</button></div>
+        </div>
+      </template>
+    </div>
+  </aside>
+
+  <!-- flashed errors -->
+  <div class="toasts"><template x-for="t in toasts" :key="t.id"><div class="toast" x-text="t.msg"></div></template></div>
+</div>
+
+<script>
+// ProofWinter — everything below is plain JS; Alpine (loaded last) wires it to the markup.
+const BYBIT   = 'https://api.bybit.com';
+const TOL     = 0.001;      // entry / exit may sit this far (fraction of price) outside the candle range
+const SLACK   = 60000;      // the candles within this many ms of the stamped time are all accepted (the open time is reconstructed from the close time and the duration)
+const WORKERS = 3;          // positions proved at once
+const CHART_N = 400;        // most candles a chart is drawn with
+const IVS = [[1, '1'], [3, '3'], [5, '5'], [15, '15'], [30, '30'], [60, '60'], [120, '120'], [240, '240'], [360, '360'], [720, '720'], [1440, 'D']].map(([m, k]) => ({ ms: m * 60000, k }));
+const DB_NAME = 'proofwinter_v1';
+
+// ── IndexedDB: store "meta" (one small row per proof) and "data" (the full results) ──
+function dbOpen() {
+  return new Promise((res, rej) => {
+    if (!window.indexedDB) { rej(new Error('IndexedDB is not available in this browser')); return; }
+    const rq = indexedDB.open(DB_NAME, 1);
+    rq.onupgradeneeded = () => { const d = rq.result; if (!d.objectStoreNames.contains('meta')) d.createObjectStore('meta', { keyPath: 'id' }); if (!d.objectStoreNames.contains('data')) d.createObjectStore('data', { keyPath: 'id' }); };
+    rq.onsuccess = () => res(rq.result);
+    rq.onerror = () => rej(rq.error || new Error('could not open the proof database'));
+    rq.onblocked = () => rej(new Error('the proof database is blocked by another tab'));
+  });
+}
+const dbReq = rq => new Promise((res, rej) => { rq.onsuccess = () => res(rq.result); rq.onerror = () => rej(rq.error || new Error('database request failed')); });
+const dbTx = (db, stores, mode, fn) => new Promise((res, rej) => {
+  const tx = db.transaction(stores, mode); let out;
+  try { out = fn(tx); } catch (e) { rej(e); return; }
+  tx.oncomplete = () => res(out && out.result !== undefined ? out.result : undefined); tx.onerror = () => rej(tx.error || new Error('database write failed')); tx.onabort = () => rej(tx.error || new Error('database write aborted'));
+});
+
+// ── helpers ──
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const num = v => { const n = typeof v === 'string' ? parseFloat(v) : v; return Number.isFinite(n) ? n : null; };
+function fp(v) { v = num(v); if (v == null) return '—'; const a = Math.abs(v); return a >= 1000 ? v.toFixed(2) : a >= 1 ? v.toFixed(4) : a >= 0.01 ? v.toFixed(5) : v.toPrecision(4); }
+function fmtDT(ts) { if (!ts) return '—'; return new Date(ts).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' }); }
+function fmtAxis(ts, span) { const d = new Date(ts), t = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); return span > 36 * 3600000 ? (d.getMonth() + 1) + '/' + d.getDate() + ' ' + t : t; }
+async function sha256(text) { try { const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)); return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join(''); } catch (e) { return ''; } }
+function sumOf(results) {
+  const s = { total: results.length, valid: 0, invalid: 0, unverified: 0, delisted: 0, open: 0 };
+  for (const r of results) { s[r.status]++; if (r.delisted) s.delisted++; if (r.kind === 'open') s.open++; }
+  return s;
+}
+
+// ── Bybit ──
+async function getJson(url, tries = 4) {
+  let last;
+  for (let i = 0; i < tries; i++) {
+    const ac = new AbortController(), to = setTimeout(() => ac.abort(), 15000);
+    try {
+      const r = await fetch(url, { signal: ac.signal });
+      if (r.status === 403 || r.status === 429) { last = new Error('Bybit rate limit (HTTP ' + r.status + ')'); await sleep(1500 * (i + 1)); continue; }
+      const j = await r.json();
+      if (j && j.retCode === 10006) { last = new Error('Bybit rate limit'); await sleep(1500 * (i + 1)); continue; }
+      return j;
+    } catch (e) { last = e.name === 'AbortError' ? new Error('request timed out') : e; await sleep(700 * (i + 1)); }
+    finally { clearTimeout(to); }
+  }
+  throw last || new Error('request failed');
+}
+// Candles [t, o, h, l, c] oldest first, for start..end (ms), one request (1000 candles at most).
+async function klines(sym, iv, start, end) {
+  const s = Math.floor(start / iv.ms) * iv.ms;
+  const j = await getJson(`${BYBIT}/v5/market/kline?category=linear&symbol=${encodeURIComponent(sym)}&interval=${iv.k}&start=${s}&end=${Math.floor(end)}&limit=1000`);
+  if (!j || j.retCode !== 0) { const e = new Error((j && j.retMsg) || 'unexpected kline response'); e.code = j && j.retCode; throw e; }
+  const list = (j.result && j.result.list) || [];
+  return list.map(x => [Number(x[0]), Number(x[1]), Number(x[2]), Number(x[3]), Number(x[4])]).filter(x => x.every(Number.isFinite)).sort((a, b) => a[0] - b[0]);
+}
+// Listing state of a ticker: trading, delisted (unknown to Bybit or no longer trading), or unknown (the lookup itself failed).
+async function instrument(sym) {
+  const j = await getJson(`${BYBIT}/v5/market/instruments-info?category=linear&symbol=${encodeURIComponent(sym)}`);
+  if (j && j.retCode === 0) {
+    const it = j.result && j.result.list && j.result.list[0];
+    if (!it) return { state: 'delisted', note: 'Bybit no longer lists this ticker' };
+    const st = String(it.status || '');
+    return { state: /closed|settling|deliver/i.test(st) ? 'delisted' : 'trading', note: st ? 'Bybit status ' + st : '', launch: num(it.launchTime) };
+  }
+  if (j && (j.retCode === 10001 || /symbol/i.test(j.retMsg || ''))) return { state: 'delisted', note: 'Bybit does not know this ticker' };
+  throw new Error((j && j.retMsg) || 'instrument lookup failed');
+}
+// Candles whose span touches [t - SLACK, t + SLACK]: the range the price at t may sit in.
+function rangeAt(candles, t, ivMs) {
+  let lo = Infinity, hi = -Infinity, n = 0;
+  for (const c of candles) if (c[0] + ivMs > t - SLACK && c[0] <= t + SLACK) { n++; if (c[3] < lo) lo = c[3]; if (c[2] > hi) hi = c[2]; }
+  return n ? { lo, hi } : null;
+}
+const inRange = (p, r) => p >= r.lo * (1 - TOL) && p <= r.hi * (1 + TOL);
+
+// ── export parsing ──
+function parseExport(text) {
+  let d; try { d = JSON.parse(text); } catch (e) { throw new Error('the file is not valid JSON (' + e.message + ')'); }
+  if (!d || typeof d !== 'object' || Array.isArray(d)) throw new Error('the file is not a PseudoWinter export');
+  const type = d.exportType || (Array.isArray(d.closedTrades) ? 'positions' : '');
+  if (type === 'configs') throw new Error('this is a configs export; export Positions from PseudoWinter instead');
+  if (type === 'log') throw new Error('this is a log export; export Positions from PseudoWinter instead');
+  if (!Array.isArray(d.closedTrades) && !Array.isArray(d.positions)) throw new Error('no closedTrades or positions found in the file');
+  const closed = [], open = []; let rolled = 0, rolledPnl = 0; const seen = new Set();
+  for (const t of d.closedTrades || []) {
+    if (!t || typeof t !== 'object') continue;
+    if (t.reason === 'period-rollup') { rolled += (t.rollup && t.rollup.count) || 0; rolledPnl += (t.rollup && Number(t.rollup.netPnl)) || 0; continue; }
+    closed.push({ kind: 'closed', src: t, dup: t.id != null && seen.has(t.id) }); if (t.id != null) seen.add(t.id);
+  }
+  for (const p of d.positions || []) if (p && typeof p === 'object' && p.symbol) open.push({ kind: 'open', src: p, dup: p.id != null && seen.has(p.id) });
+  return { items: [...closed, ...open], rolled, rolledPnl, exportedAt: d.exportedAt || '', version: d.version || '' };
+}
+// The bot's side: PseudoWinter is short. Read it from the trades' own prices, so a PseudoChaser export is not misjudged.
+function detectSide(items) {
+  let s = 0, l = 0;
+  for (const it of items) {
+    if (it.kind !== 'closed') continue;
+    const t = it.src, e = num(t.entryPrice), x = num(t.exitPrice), p = num(t.pnl);
+    if (!(e > 0) || !(x > 0) || p == null || Math.abs(x / e - 1) < 0.001) continue;
+    if ((p > 0) === (x < e)) s++; if ((p > 0) === (x > e)) l++;
+  }
+  return l > s ? 'long' : 'short';
+}
+
+function proofWinter() {
+  return {
+    db: null, drawer: null, errors: [], unread: 0, toasts: [], help: false, over: false,
+    busy: false, stop: false, prog: { done: 0, total: 0, sym: '' },
+    proof: null, filter: 'all', shown: 50, hov: { id: null, text: '' },
+    history: [], histErr: '',
+    opts: { showOpen: false, cols: window.innerWidth < 700 ? 1 : 3, maxPos: 5 }, vw: window.innerWidth, vh: window.innerHeight, wrapW: Math.max(300, window.innerWidth - 28), expanded: {}, pnlHov: '',
+    fmtDT, fp,
+
+    async init() {
+      try { const o = JSON.parse(localStorage.getItem('proofwinter_opts_v1') || 'null'); if (o && typeof o === 'object') { this.opts.showOpen = o.showOpen === true; const c = Math.round(Number(o.cols)); if (c >= 1 && c <= 6) this.opts.cols = c; const m = Math.round(Number(o.maxPos)); if (m >= 1 && m <= 100) this.opts.maxPos = m; } } catch (e) {}
+      window.addEventListener('resize', () => this.measure());
+      this.$nextTick(() => { this.measure(); if (window.ResizeObserver && this.$refs.wrap) new ResizeObserver(() => requestAnimationFrame(() => this.measure())).observe(this.$refs.wrap); });
+      window.addEventListener('error', e => /ResizeObserver loop/.test(e.message || '') ? e.stopImmediatePropagation() : this.err(e.message || 'script error', e.filename ? e.filename.split('/').pop() + ':' + e.lineno : ''));
+      window.addEventListener('unhandledrejection', e => this.err((e.reason && e.reason.message) || String(e.reason), 'unhandled'));
+      try { this.db = await dbOpen(); await this.loadHistory(); } catch (e) { this.err('Old proofs are unavailable: ' + e.message, 'IndexedDB'); this.histErr = 'IndexedDB is unavailable, so proofs cannot be saved.'; }
+    },
+
+    // Every error goes to the side menu and flashes on screen for a moment.
+    err(msg, ctx = '') {
+      const e = { id: Date.now() + Math.random(), ts: Date.now(), msg: String(msg), ctx };
+      this.errors.unshift(e); if (this.errors.length > 200) this.errors.pop();
+      if (this.drawer !== 'errors') this.unread++;
+      this.toasts.push({ id: e.id, msg: (ctx ? ctx + ': ' : '') + e.msg });
+      setTimeout(() => { this.toasts = this.toasts.filter(t => t.id !== e.id); }, 3800);
+    },
+
+    // ── derived ──
+    get results() { return (this.proof && this.proof.results) || []; },
+    get visible() { return this.opts.showOpen ? this.results : this.results.filter(r => r.kind !== 'open'); },
+    get sum() { return sumOf(this.visible); },
+    // Charts are drawn at the size they are shown: the PnL chart and every card chart are a fifth of the screen high, as wide as their column.
+    measure() { this.vw = window.innerWidth; this.vh = window.innerHeight; const w = this.$refs.wrap && this.$refs.wrap.clientWidth; if (w) this.wrapW = w; },
+    get chartH() { return Math.max(120, Math.min(420, Math.round(this.vh * 0.2))); },
+    get cardW() { const n = this.effCols; return Math.max(80, Math.floor((this.wrapW - 8 * (n - 1)) / n) - 22); },
+    get effCols() { const c = Math.max(1, Math.min(6, Math.round(this.opts.cols) || 3)); return c; },
+    setOpts() { const m = Math.round(Number(this.opts.maxPos)); this.opts.maxPos = m >= 1 && m <= 100 ? m : 5; try { localStorage.setItem('proofwinter_opts_v1', JSON.stringify(this.opts)); } catch (e) {} if (!this.opts.showOpen && this.filter === 'open') this.filter = 'all'; this.shown = 50; },
+    subTxt(r) {
+      const p = [r.side.toUpperCase()];
+      p.push(r.lev ? r.lev + 'x' : 'lev n/a');
+      p.push(r.margin != null ? r.margin.toFixed(2) + ' USDT margin' : 'margin n/a');
+      p.push(fp(r.entry) + (r.kind === 'closed' ? ' → ' + fp(r.exit) : ''));
+      p.push(fmtDT(r.openedAt || r.closedAt));
+      if (r.reason) p.push(String(r.reason).toUpperCase());
+      return p.join(' · ');
+    },
+    get list() {
+      const f = this.filter, r = this.visible;
+      return f === 'all' ? r : f === 'delisted' ? r.filter(x => x.delisted) : f === 'open' ? r.filter(x => x.kind === 'open') : r.filter(x => x.status === f);
+    },
+    get allOpen() { const l = this.list.slice(0, this.shown); return l.length > 0 && l.every(r => this.expanded[r._k]); },
+    setFilter(f) { this.filter = f; this.shown = 50; },
+    isOpen(k) { return !!this.expanded[k]; }, // a block starts collapsed; a click shows its chart
+    toggle(k) { this.expanded = { ...this.expanded, [k]: !this.expanded[k] }; },
+    toggleAll() { const on = !this.allOpen, o = { ...this.expanded }; for (const r of this.list.slice(0, this.shown)) o[r._k] = on; this.expanded = o; },
+
+    // ── Sharpe ratio: daily returns over an inferred starting balance ──
+    // Starting balance = Max positions x the median margin of the proven trades x 1.5 (a 50% buffer). Daily return = that UTC day's net PnL / starting balance, days without a trade count as 0.
+    // Sharpe = mean / sample std of the daily returns x sqrt(365), risk-free rate 0. Invalid trades are left out.
+    get medMargin() {
+      const m = this.results.filter(r => r.kind === 'closed' && r.status !== 'invalid' && r.margin > 0).map(r => r.margin).sort((a, b) => a - b);
+      return m.length ? (m.length % 2 ? m[(m.length - 1) / 2] : (m[m.length / 2 - 1] + m[m.length / 2]) / 2) : null;
+    },
+    get startBal() { const m = this.medMargin; return m ? this.opts.maxPos * m * 1.5 : null; },
+    get startBalTxt() { const b = this.startBal; return b ? '$' + b.toFixed(2) : '—'; },
+    get startBalHint() { const m = this.medMargin; return m ? this.opts.maxPos + ' positions × $' + m.toFixed(2) + ' median margin × 1.5 for a 50% buffer.' : 'Needs a proof with margin data, so open a proof made with ProofWinter 1.1.0 or later.'; },
+    sharpe() {
+      const sb = this.startBal; if (!sb) return null;
+      const cl = this.results.filter(r => r.kind === 'closed' && r.closedAt && r.totalPnl != null && r.status !== 'invalid');
+      if (cl.length < 2) return null;
+      const by = new Map(); let d0 = Infinity, d1 = -Infinity;
+      for (const r of cl) { const d = Math.floor(r.closedAt / 86400000); by.set(d, (by.get(d) || 0) + r.totalPnl); if (d < d0) d0 = d; if (d > d1) d1 = d; }
+      const n = d1 - d0 + 1; if (n < 2) return null;
+      const rets = []; for (let d = d0; d <= d1; d++) rets.push((by.get(d) || 0) / sb);
+      const mean = rets.reduce((a, b) => a + b, 0) / n, sd = Math.sqrt(rets.reduce((a, b) => a + (b - mean) ** 2, 0) / (n - 1));
+      if (!(sd > 0)) return null;
+      return { sharpe: mean / sd * Math.sqrt(365), days: n, mean, sd, sb, used: cl.length };
+    },
+    get sharpeTxt() { const x = this.sharpe(); return x ? x.sharpe.toFixed(2) : 'n/a'; },
+    get sharpeTip() { const x = this.sharpe(); return x ? 'Daily Sharpe over ' + x.days + ' days and ' + x.used + ' trades: mean ' + (x.mean * 100).toFixed(2) + '% and std ' + (x.sd * 100).toFixed(2) + '% a day on $' + x.sb.toFixed(2) + ', annualised with √365, risk-free rate 0, invalid trades left out.' : 'Needs trades on at least two days, some spread in the daily PnL, and margin data to infer the starting balance.'; },
+
+    // ── PnL history: the running net PnL of every closed trade, from the roll-up card's PnL ──
+    pnlGeo() {
+      if (!this.proof) return null;
+      const base = this.proof.rolledPnl || 0;
+      const cl = this.visible.filter(r => r.kind === 'closed' && r.closedAt && r.totalPnl != null).sort((a, b) => a.closedAt - b.closedAt);
+      if (cl.length < 2) return null;
+      let cum = base; const pts = cl.map(r => { cum += r.totalPnl; return { t: r.closedAt, v: cum, r }; });
+      const W = Math.max(300, this.wrapW - 2), H = this.chartH, pl = W < 500 ? 46 : 62, pr = 12, pt = 14, pb = 24, pw = W - pl - pr, ph = H - pt - pb;
+      const t0 = pts[0].t, t1 = pts[pts.length - 1].t;
+      let lo = Math.min(0, base), hi = Math.max(0, base);
+      for (const q of pts) { if (q.v < lo) lo = q.v; if (q.v > hi) hi = q.v; }
+      if (hi === lo) { hi += 1; lo -= 1; }
+      return { pts, base, W, H, pl, pr, pt, pb, pw, ph, t0, t1, lo, hi, X: t => pl + (t - t0) / ((t1 - t0) || 1) * pw, Y: v => pt + (1 - (v - lo) / (hi - lo)) * ph };
+    },
+    get pnlNet() { const g = this.pnlGeo(); return g ? g.pts[g.pts.length - 1].v : 0; },
+    pnlSvg() {
+      const g = this.pnlGeo(); if (!g) return '';
+      const { pts, base, W, H, pl, pr, pt, ph, t0, t1, lo, hi, X, Y } = g, fin = pts[pts.length - 1].v, up = fin >= 0;
+      const lc = up ? '#00e5a0' : '#ff4560', fc = up ? 'rgba(0,229,160,.12)' : 'rgba(255,69,96,.12)', yz = Y(Math.min(hi, Math.max(lo, 0)));
+      const dt = t => { const d = new Date(t); return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
+      let s = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg" font-family="Share Tech Mono, monospace">`;
+      for (const v of new Set([lo, hi, 0])) { if (v < lo || v > hi) continue; const y = Y(v).toFixed(1); s += `<line x1="${pl}" y1="${y}" x2="${W - pr}" y2="${y}" stroke="${v === 0 ? 'rgba(255,255,255,.18)' : 'rgba(255,255,255,.07)'}" stroke-width="${v === 0 ? .9 : .6}"/><text x="${pl - 5}" y="${(+y + 3).toFixed(1)}" fill="#8aaac8" font-size="10.5" text-anchor="end">${v === 0 ? '0' : (v > 0 ? '+' : '') + v.toFixed(2)}</text>`; }
+      s += `<text x="${pl}" y="${H - 6}" fill="#8aaac8" font-size="10.5" text-anchor="start">${dt(t0)}</text><text x="${W - pr}" y="${H - 6}" fill="#8aaac8" font-size="10.5" text-anchor="end">${dt(t1)}</text>`;
+      const line = [`${X(t0).toFixed(1)},${Y(base).toFixed(1)}`, ...pts.map(q => `${X(q.t).toFixed(1)},${Y(q.v).toFixed(1)}`)].join(' ');
+      s += `<polygon points="${X(t0).toFixed(1)},${yz.toFixed(1)} ${line} ${X(t1).toFixed(1)},${yz.toFixed(1)}" fill="${fc}"/><polyline points="${line}" fill="none" stroke="${lc}" stroke-width="1.4" stroke-linejoin="round"/>`;
+      for (const q of pts) if (q.r.status !== 'valid') s += `<circle cx="${X(q.t).toFixed(1)}" cy="${Y(q.v).toFixed(1)}" r="3.2" fill="${q.r.status === 'invalid' ? '#ff4560' : '#f0c060'}" stroke="#050810" stroke-width=".8"/>`;
+      return s + '</svg>';
+    },
+    hoverPnl(ev) {
+      const g = this.pnlGeo(); if (!g) return;
+      const box = ev.currentTarget.getBoundingClientRect(), vx = (ev.clientX - box.left) / box.width * g.W;
+      let best = null, bd = Infinity;
+      for (const q of g.pts) { const d = Math.abs(g.X(q.t) - vx); if (d < bd) { bd = d; best = q; } }
+      const r = best.r; this.pnlHov = fmtDT(best.t) + ' · ' + r.symbol.replace(/USDT$/, '') + ' ' + (r.totalPnl >= 0 ? '+' : '') + r.totalPnl.toFixed(2) + ' · net ' + (best.v >= 0 ? '+' : '') + best.v.toFixed(2) + (r.status === 'valid' ? '' : ' · ' + r.status.toUpperCase());
+    },
+
+    // ── upload ──
+    onFiles(files) {
+      const f = files && files[0]; if (!f) return;
+      if (this.busy) { this.err('A proof is still running; stop it first.', f.name); return; }
+      this.handle(f);
+    },
+    async handle(file) {
+      let text, parsed;
+      try { text = await file.text(); parsed = parseExport(text); } catch (e) { this.err(e.message, file.name); return; }
+      if (!parsed.items.length) { this.err('the export holds no positions to prove' + (parsed.rolled ? ' (' + parsed.rolled + ' trades are rolled up)' : ''), file.name); return; }
+      const hash = await sha256(text);
+      const side = detectSide(parsed.items);
+      this.expanded = {}; this.filter = 'all'; this.shown = 50; this.hov = { id: null, text: '' }; this.pnlHov = '';
+      this.proof = { id: 'p_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: file.name, createdAt: Date.now(), exportedAt: parsed.exportedAt, version: parsed.version, side, hash, rolled: parsed.rolled, rolledPnl: parsed.rolledPnl, saved: false, results: [] };
+      await this.run(parsed.items, side);
+    },
+
+    // ── proving ──
+    async run(items, side) {
+      this.busy = true; this.stop = false; this.prog = { done: 0, total: items.length, sym: '' };
+      const inst = new Map(), now = Date.now(); let next = 0;
+      const out = new Array(items.length);
+      const worker = async () => {
+        while (!this.stop) {
+          const i = next++; if (i >= items.length) return;
+          const it = items[i]; this.prog.sym = it.src.symbol || '';
+          let r;
+          try { r = await this.proveOne(it, i, side, inst, now); }
+          catch (e) { r = this.blank(it, i, side); r.status = 'unverified'; r.checks.push({ k: 'run', ok: null, msg: 'could not be proved: ' + e.message }); this.err(e.message, r.symbol); }
+          out[i] = r; this.prog.done++;
+          this.proof.results = out.filter(Boolean).sort((a, b) => (b.closedAt || b.openedAt || 0) - (a.closedAt || a.openedAt || 0));
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(WORKERS, items.length) }, worker));
+      this.busy = false; this.prog.sym = '';
+      this.proof.results = out.filter(Boolean).sort((a, b) => (b.closedAt || b.openedAt || 0) - (a.closedAt || a.openedAt || 0));
+      if (this.stop) { this.err('Stopped at ' + this.prog.done + ' of ' + this.prog.total + '; the partial proof was not saved.', 'proof'); return; }
+      await this.save();
+    },
+    blank(it, i, side) {
+      const t = it.src, closed = it.kind === 'closed', dur = num(t.duration);
+      const closedAt = closed ? num(t.closedAt) : null;
+      const openedAt = closed ? (closedAt != null && dur != null && dur >= 0 ? closedAt - dur : null) : num(t.openedAt);
+      return {
+        _k: i + '_' + (t.id ?? ''), id: t.id ?? null, kind: it.kind, symbol: String(t.symbol || '?'), side,
+        entry: num(t.originalEntryPrice) ?? num(t.entryPrice), avgEntry: num(t.entryPrice), exit: closed ? num(t.exitPrice) : null,
+        openedAt, closedAt, reason: closed ? (t.reason || '') : '', pnl: closed ? num(t.pnl) : null, totalPnl: closed ? (num(t.totalPnl) ?? num(t.pnl)) : null,
+        dca: num(t.dcaStage) || 0, lev: num(t.leverage), margin: num(t.margin), status: 'valid', delisted: false, checks: [], candles: [], ivMs: 60000,
+      };
+    },
+    async proveOne(it, i, side, inst, now) {
+      const r = this.blank(it, i, side), t = it.src, dir = side === 'long' ? 1 : -1, ck = (k, ok, msg) => r.checks.push({ k, ok, msg });
+      const fail = () => r.checks.some(c => c.ok === false), unk = () => r.checks.some(c => c.ok === null);
+
+      // data sanity
+      if (it.dup) ck('dup', false, 'the same position id appears twice in the export');
+      if (!(r.entry > 0)) ck('data', false, 'no usable entry price');
+      if (r.kind === 'closed' && !(r.exit > 0)) ck('data', false, 'no usable exit price');
+      if (r.openedAt == null) ck('data', null, 'no open time (the duration is missing), so the entry cannot be placed in time');
+      if (r.kind === 'closed' && r.closedAt == null) ck('data', false, 'no close time');
+      if (r.kind === 'closed' && r.openedAt != null && r.closedAt != null && r.closedAt < r.openedAt) ck('time', false, 'closes before it opens');
+      if ((r.closedAt || 0) > now + 60000 || (r.openedAt || 0) > now + 60000) ck('time', false, 'a timestamp lies in the future');
+      if (r.kind === 'closed') {
+        const ea = r.avgEntry || r.entry, x = r.exit;
+        if (ea > 0 && x > 0 && r.pnl != null) {
+          const d = (x / ea - 1) * dir;
+          if (Math.abs(d) >= 0.001) { if ((r.pnl > 0) === (d > 0)) ck('sign', true, 'PnL sign agrees with the prices (' + (d > 0 ? 'profit' : 'loss') + ' for a ' + side + ')'); else ck('sign', false, 'PnL ' + (r.pnl > 0 ? 'is a profit' : 'is a loss') + ' but ' + fp(ea) + ' → ' + fp(x) + ' is a ' + (d > 0 ? 'profit' : 'loss') + ' for a ' + side); }
+        }
+        if (typeof t.isWin === 'boolean' && r.totalPnl != null && t.isWin !== (r.totalPnl > 0)) ck('win', false, 'the win flag contradicts the total PnL');
+      }
+      if (!(r.entry > 0) || (r.kind === 'closed' && !(r.exit > 0)) || (r.openedAt == null && r.closedAt == null)) { r.status = 'invalid'; if (!fail()) r.status = 'unverified'; return r; }
+
+      // listing
+      let ins = inst.get(r.symbol);
+      if (!ins) { ins = instrument(r.symbol).catch(e => ({ state: 'unknown', note: e.message })); inst.set(r.symbol, ins); }
+      ins = await ins;
+      if (ins.state === 'delisted') { r.delisted = true; ck('listed', null, 'DELISTED: ' + ins.note); }
+      else if (ins.state === 'unknown') ck('listed', null, 'listing status could not be read (' + ins.note + ')');
+      else if (ins.launch && r.openedAt != null && r.openedAt < ins.launch - 60000) ck('listed', false, 'opened ' + fmtDT(r.openedAt) + ' before the ticker was listed (' + fmtDT(ins.launch) + ')');
+
+      // k-lines: one series for the chart, plus 1m candles near the entry / exit when the chart is coarser
+      const a = r.openedAt ?? r.closedAt, b = r.closedAt ?? now, span = Math.max(b - a, 0), pad = Math.max(span * 0.25, 30 * 60000);
+      const w0 = a - pad, w1 = Math.min(b + pad, now);
+      const iv = IVS.find(v => (w1 - w0) / v.ms <= CHART_N) || IVS[IVS.length - 1];
+      let chart = [], fine = null;
+      try {
+        chart = await klines(r.symbol, iv, w0, w1);
+        if (iv.ms === 60000) fine = chart;
+      } catch (e) { ck('klines', null, 'k-lines could not be fetched: ' + e.message); }
+      r.candles = chart; r.ivMs = iv.ms;
+      if (!chart.length) {
+        if (!r.checks.some(c => c.k === 'klines')) ck('klines', null, r.delisted ? 'Bybit no longer serves k-lines for this ticker' : 'Bybit returned no k-lines for this period');
+        r.status = fail() ? 'invalid' : 'unverified'; return r;
+      }
+      const near = async t => {
+        if (fine) return rangeAt(fine, t, 60000);
+        const c = await klines(r.symbol, IVS[0], t - 2 * 60000, t + 2 * 60000); return rangeAt(c, t, 60000);
+      };
+      if (r.openedAt != null) {
+        try {
+          const g = await near(r.openedAt);
+          if (!g) ck('entry', null, 'no candle around the open time (' + fmtDT(r.openedAt) + ')');
+          else if (inRange(r.entry, g)) ck('entry', true, 'entry ' + fp(r.entry) + ' is inside the candle range ' + fp(g.lo) + ' – ' + fp(g.hi) + ' at ' + fmtDT(r.openedAt));
+          else ck('entry', false, 'entry ' + fp(r.entry) + ' is outside the candle range ' + fp(g.lo) + ' – ' + fp(g.hi) + ' at ' + fmtDT(r.openedAt));
+        } catch (e) { ck('entry', null, 'entry could not be checked: ' + e.message); }
+      }
+      if (r.kind === 'closed' && r.closedAt != null) {
+        try {
+          const g = await near(r.closedAt);
+          if (!g) ck('exit', null, 'no candle around the close time (' + fmtDT(r.closedAt) + ')');
+          else if (inRange(r.exit, g)) ck('exit', true, 'exit ' + fp(r.exit) + ' is inside the candle range ' + fp(g.lo) + ' – ' + fp(g.hi) + ' at ' + fmtDT(r.closedAt));
+          else ck('exit', false, 'exit ' + fp(r.exit) + ' is outside the candle range ' + fp(g.lo) + ' – ' + fp(g.hi) + ' at ' + fmtDT(r.closedAt));
+        } catch (e) { ck('exit', null, 'exit could not be checked: ' + e.message); }
+      }
+      r.status = fail() ? 'invalid' : (unk() && !r.delisted ? 'unverified' : (r.checks.some(c => c.k === 'entry' || c.k === 'exit') && !r.checks.some(c => (c.k === 'entry' || c.k === 'exit') && c.ok !== true) ? 'valid' : 'unverified'));
+      return r;
+    },
+
+    // ── storage ──
+    async save() {
+      if (!this.db || !this.proof) return;
+      const p = this.proof, sum = sumOf(p.results);
+      const meta = { id: p.id, name: p.name, createdAt: p.createdAt, exportedAt: p.exportedAt, hash: p.hash, sum }, data = JSON.parse(JSON.stringify({ id: p.id, proof: { ...p, results: p.results } }));
+      try { await dbTx(this.db, ['meta', 'data'], 'readwrite', tx => { tx.objectStore('meta').put(meta); tx.objectStore('data').put(data); }); this.proof.saved = true; await this.loadHistory(); }
+      catch (e) { this.err('The proof could not be saved: ' + e.message, 'IndexedDB'); }
+    },
+    async loadHistory() {
+      if (!this.db) return;
+      try { const all = await dbReq(this.db.transaction('meta', 'readonly').objectStore('meta').getAll()); this.history = all.sort((a, b) => b.createdAt - a.createdAt); this.histErr = ''; }
+      catch (e) { this.histErr = 'Old proofs could not be read.'; this.err('Old proofs could not be read: ' + e.message, 'IndexedDB'); }
+    },
+    async openProof(id) {
+      try {
+        const row = await dbReq(this.db.transaction('data', 'readonly').objectStore('data').get(id));
+        if (!row || !row.proof) { this.err('That proof is missing from the database.', id); return; }
+        this.expanded = {}; this.filter = 'all'; this.shown = 50; this.pnlHov = ''; this.proof = { ...row.proof, saved: true }; this.drawer = null;
+      } catch (e) { this.err('The proof could not be opened: ' + e.message, 'IndexedDB'); }
+    },
+    async delProof(id) {
+      try { await dbTx(this.db, ['meta', 'data'], 'readwrite', tx => { tx.objectStore('meta').delete(id); tx.objectStore('data').delete(id); }); if (this.proof && this.proof.id === id) this.proof.saved = false; await this.loadHistory(); }
+      catch (e) { this.err('The proof could not be deleted: ' + e.message, 'IndexedDB'); }
+    },
+
+    // ── chart ──
+    geo(r) {
+      const c = r.candles, W = this.cardW, H = this.chartH, small = W < 300, pl = W < 180 ? 32 : small ? 42 : 58, pr = small ? 6 : 10, pt = 10, pb = small ? 16 : 22, pw = W - pl - pr, ph = H - pt - pb;
+      const t0 = c[0][0], t1 = c[c.length - 1][0] + r.ivMs;
+      let lo = Infinity, hi = -Infinity;
+      for (const k of c) { if (k[3] < lo) lo = k[3]; if (k[2] > hi) hi = k[2]; }
+      for (const v of [r.entry, r.exit, r.avgEntry]) if (v > 0) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+      const pv = (hi - lo || hi * 0.01) * 0.07; lo -= pv; hi += pv;
+      return { W, H, small, pl, pr, pt, pb, pw, ph, t0, t1, lo, hi, X: t => pl + (Math.min(Math.max(t, t0), t1) - t0) / (t1 - t0) * pw, Y: v => pt + (1 - (v - lo) / (hi - lo)) * ph };
+    },
+    chartSvg(r) {
+      const c = r.candles; if (!c || !c.length) return '<div class="nochart">No k-lines to chart for this position</div>';
+      const g = this.geo(r), { W, H, small, pl, pr, pt, pw, ph, t0, t1, lo, hi, X, Y } = g, span = t1 - t0, fs = small ? 7.5 : 8.5, lab = small ? 0 : 9, ny = small ? 2 : 4, nx = small ? 1 : 3;
+      const enOk = (r.checks.find(k => k.k === 'entry') || {}).ok, exOk = (r.checks.find(k => k.k === 'exit') || {}).ok;
+      const col = ok => ok === false ? '#ff4560' : ok === true ? '#7ee8fa' : '#8aaac8', col2 = ok => ok === false ? '#ff4560' : ok === true ? '#f0c060' : '#8aaac8';
+      let s = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg" font-family="Share Tech Mono, monospace">`;
+      for (let i = 0; i <= ny; i++) { const v = lo + (hi - lo) * i / ny, y = Y(v).toFixed(1); s += `<line x1="${pl}" y1="${y}" x2="${W - pr}" y2="${y}" stroke="rgba(255,255,255,.06)" stroke-width=".6"/><text x="${pl - 5}" y="${(+y + 3).toFixed(1)}" fill="#8aaac8" font-size="${fs}" text-anchor="end">${esc(fp(v))}</text>`; }
+      for (let i = 0; i <= nx; i++) { const t = t0 + span * i / nx; s += `<text x="${X(t).toFixed(1)}" y="${H - 8}" fill="#8aaac8" font-size="${fs}" text-anchor="${i === 0 ? 'start' : i === nx ? 'end' : 'middle'}">${fmtAxis(t, span)}</text>`; }
+      const xa = r.openedAt != null ? X(r.openedAt) : null, xb = r.closedAt != null ? X(r.closedAt) : (r.kind === 'open' ? X(t1) : null);
+      if (xa != null && xb != null) s += `<rect x="${xa.toFixed(1)}" y="${pt}" width="${Math.max(1, xb - xa).toFixed(1)}" height="${ph}" fill="rgba(126,232,250,.06)"/>`;
+      // a narrow chart merges neighbouring candles so each one stays readable
+      const step = Math.max(1, Math.ceil(c.length / Math.max(20, Math.floor(pw / 3)))), cc = [];
+      for (let i = 0; i < c.length; i += step) { const g = c.slice(i, i + step); cc.push([g[0][0], g[0][1], Math.max(...g.map(x => x[2])), Math.min(...g.map(x => x[3])), g[g.length - 1][4]]); }
+      const bw = Math.max(1, Math.min(10, pw / cc.length * 0.68));
+      for (const k of cc) {
+        const x = X(k[0] + r.ivMs * step / 2), up = k[4] >= k[1], cl = up ? '#00e5a0' : '#ff4560';
+        const yo = Y(k[1]), yc = Y(k[4]);
+        s += `<line x1="${x.toFixed(1)}" y1="${Y(k[2]).toFixed(1)}" x2="${x.toFixed(1)}" y2="${Y(k[3]).toFixed(1)}" stroke="${cl}" stroke-width=".8"/><rect x="${(x - bw / 2).toFixed(1)}" y="${Math.min(yo, yc).toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(.8, Math.abs(yo - yc)).toFixed(1)}" fill="${cl}"/>`;
+      }
+      const down = r.side === 'short'; // a short opens with a sell (arrow down) and closes with a buy (arrow up)
+      const tri = (x, y, dn, cl) => dn ? `<polygon points="${(x - 6).toFixed(1)},${(y - 11).toFixed(1)} ${(x + 6).toFixed(1)},${(y - 11).toFixed(1)} ${x.toFixed(1)},${y.toFixed(1)}" fill="${cl}" stroke="#050810" stroke-width=".8"/>` : `<polygon points="${(x - 6).toFixed(1)},${(y + 11).toFixed(1)} ${(x + 6).toFixed(1)},${(y + 11).toFixed(1)} ${x.toFixed(1)},${y.toFixed(1)}" fill="${cl}" stroke="#050810" stroke-width=".8"/>`;
+      if (r.entry > 0) {
+        const y = Y(r.entry), cl = col(enOk);
+        s += `<line x1="${pl}" y1="${y.toFixed(1)}" x2="${W - pr}" y2="${y.toFixed(1)}" stroke="${cl}" stroke-width=".8" stroke-dasharray="4 3" opacity=".75"/>`;
+        if (r.avgEntry > 0 && Math.abs(r.avgEntry / r.entry - 1) > 0.0005) { const ya = Y(r.avgEntry); s += `<line x1="${pl}" y1="${ya.toFixed(1)}" x2="${W - pr}" y2="${ya.toFixed(1)}" stroke="#8aaac8" stroke-width=".7" stroke-dasharray="1 3" opacity=".7"/><text x="${W - pr - 2}" y="${(ya - 3).toFixed(1)}" fill="#8aaac8" font-size="8" text-anchor="end">AVG ${esc(fp(r.avgEntry))}</text>`; }
+        if (xa != null) { s += `<line x1="${xa.toFixed(1)}" y1="${pt}" x2="${xa.toFixed(1)}" y2="${pt + ph}" stroke="${cl}" stroke-width=".7" opacity=".5"/>` + tri(xa, y, down, cl) + `<text x="${Math.min(xa + 8, W - pr - 70).toFixed(1)}" y="${(y + (down ? -14 : 20)).toFixed(1)}" fill="${cl}" font-size="${lab}">${enOk === false ? '✗ ' : ''}ENTRY ${esc(fp(r.entry))}</text>`; }
+      }
+      if (r.kind === 'closed' && r.exit > 0) {
+        const y = Y(r.exit), cl = col2(exOk);
+        s += `<line x1="${pl}" y1="${y.toFixed(1)}" x2="${W - pr}" y2="${y.toFixed(1)}" stroke="${cl}" stroke-width=".8" stroke-dasharray="4 3" opacity=".75"/>`;
+        if (xb != null) { s += `<line x1="${xb.toFixed(1)}" y1="${pt}" x2="${xb.toFixed(1)}" y2="${pt + ph}" stroke="${cl}" stroke-width=".7" opacity=".5"/>` + tri(xb, y, !down, cl) + `<text x="${Math.max(xb - 8, pl + 70).toFixed(1)}" y="${(y + (down ? 20 : -14)).toFixed(1)}" fill="${cl}" font-size="${lab}" text-anchor="end">${exOk === false ? '✗ ' : ''}EXIT ${esc(fp(r.exit))}</text>`; }
+      }
+      return s + '</svg>';
+    },
+    hover(ev, r) {
+      const c = r.candles; if (!c || !c.length) return;
+      const box = ev.currentTarget.getBoundingClientRect(), g = this.geo(r);
+      const vx = (ev.clientX - box.left) / box.width * g.W, f = (vx - g.pl) / g.pw;
+      if (f < 0 || f > 1) { this.hov = { id: null, text: '' }; return; }
+      const t = g.t0 + f * (g.t1 - g.t0), k = c.find(x => t >= x[0] && t < x[0] + r.ivMs) || c[c.length - 1];
+      this.hov = { id: r._k, text: fmtDT(k[0]) + '  O ' + fp(k[1]) + '  H ' + fp(k[2]) + '  L ' + fp(k[3]) + '  C ' + fp(k[4]) + '  (' + (r.ivMs >= 86400000 ? '1D' : r.ivMs / 60000 >= 60 ? r.ivMs / 3600000 + 'h' : r.ivMs / 60000 + 'm') + ' candles)' };
+    },
+  };
+}
+</script>
+<script src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.1/dist/cdn.min.js" defer></script>
+</body>
+</html>
