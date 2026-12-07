@@ -69,6 +69,7 @@ Changes take effect immediately and are persisted to localStorage automatically.
 | **Scan Interval** (`scanMins`) | How often (minutes) the bot runs a full market scan. Controls both entry frequency and the scan bar in the UI. Can be changed while the bot is running (PseudoWinter/PseudoChaser): the interval is frozen when each cycle starts, so an edit applies from the next cycle and never fires or shifts the current one. |
 | **Max Positions** (`maxPos`) | Maximum simultaneously open positions. No new entries open once this is reached. Breakout also cancels its pending bundles and single conds. and stops placing them ([Max positions](#max-positions)). |
 | **Max Cond. Orders** (`maxCond`, default 30) | Maximum pending conditional-limit entries ([Conditional Orders](#conditional-orders)). Counted separately from **Max Positions**; no new cond. order is accepted once it is reached. |
+| **Compact View Columns** (`compactCols`, default **2**, 1 to 6) | How many tile columns open positions use in the [compact view](#compact-view). |
 | **Leverage** (`leverage`) | Position leverage. Affects order size and TP/SL prices. |
 | **Min Notional** (`minNotional`) | Base margin per position in USDT. Actual order size = minNotional × leverage. |
 | **Entry TP** (`entryTpRoi`, default 50%) | Take-profit ROI % target. In DCA Mode this is also the base the per-stage TP ladder scales down from (entry TP ÷ (stage+1), min 3%). |
@@ -155,6 +156,15 @@ The trades panel shows a card for each closed trade, newest first, with a close-
 **PnL chart**: click the **PNL CHART** bar below the header to expand a cumulative PnL line chart, green when the net result is positive and red when negative. It only appears once at least 2 individual trades are closed. ([more](#general-details))
 
 **CLEAR button**: removes all closed trades, resets session stats and clears the 6hr drawdown/gains-lock rolling PnL windows, after an inline "Sure? Yes / No" confirmation. ([more](#general-details))
+
+---
+
+## Compact View
+
+A minimal market column for watching many positions at once (PseudoWinter 1.30.0 / PseudoChaser 1.26.0). Click the **Allocated** block in the market column's header to switch it on or off; the block shows no hover or cursor hint. The choice is saved in the bot's config (`compactView`, default off) and travels with an export.
+
+- **Position tiles**: Open Positions become tiles styled like the cond. cards, laid out in **Compact View Columns** (`compactCols`, default 2, 1 to 6). A tile shows the ticker and **uPnL** in its header, then a **TP** row and an **SL** row, each with the price, a thin bar and the mark's distance from that level. The bar fills as the mark moves from the entry toward the level, so it works the same for a long (PseudoChaser, TP above) and a short (PseudoWinter, TP below). The SL row reads `—` until a stop-loss is set (in DCA Mode, once every first-wind stage has filled). The left edge is green or red by the sign of uPnL, and a `CLOSING` or `RETRY CLOSE` badge still shows on a position that is closing. Everything else on the full card (entry, mark, leverage, margin, funding, the price ladder, timers, plugin badges) is hidden.
+- **Cond. section**: the [Cond. Orders](#conditional-orders) cards switch to two columns, whatever **Compact View Columns** says.
 
 ---
 
