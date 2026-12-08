@@ -13,8 +13,10 @@ Copyleft 2026 Peng Protocol — ProofWinter
    See the License for the specific language governing permissions and
    limitations under the License.
 
-  ProofWinter v1.2.0
-  Corroborates a PseudoWinter positions export (Export > Positions) against Bybit's own k-lines.
+  ProofWinter v1.4.0
+  Each triggered DCA (and AMa) add is drawn on the chart: a diamond at its fill time and price (hollow when the price is an estimate rebuilt from the trigger order, as for positions the Psycho bots opened before they recorded dcaFills).
+  Corroborates an Everwinter positions export (Export > Positions from PseudoWinter, PseudoChaser, PsychoWinter or PsychoChaser) against Bybit's own k-lines.
+  The Psycho bots' exports differ a little from the Pseudo ones, and are read as follows: first-fill entry from origEntryPrice, a force roll-up card (reason 'rollup') is counted like a period roll-up, and an absorption record (a position cut in parts) is proved by its final close with the whole record's PnL; one with no final close is left out.
 
   For every closed trade (and every position still open) it fetches the matching 1m candles from Bybit and checks:
     Entry   — the entry price (the first fill, not the DCA average) lies inside the candle range around the open time (±1 candle, 0.1% tolerance).
@@ -36,7 +38,7 @@ Copyleft 2026 Peng Protocol — ProofWinter
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>PROOFWINTER v1.2.0</title>
+<title>PROOFWINTER v1.4.0</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Overpass:wght@300;400;600;700&display=swap" rel="stylesheet">
@@ -188,7 +190,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
     </div>
     <div class="bar-mid">
       <div class="bar-ttl">PROOFWINTER</div>
-      <div class="bar-sub">Checks PseudoWinter trades against Bybit's own k-lines</div>
+      <div class="bar-sub">Checks Everwinter trades against Bybit's own k-lines</div>
     </div>
     <div class="r">
       <button class="ibtn" @click="drawer = 'options'" aria-label="Options" title="Options">&#9881;</button>
@@ -202,11 +204,11 @@ button { font: inherit; color: inherit; cursor: pointer; }
 
       <section class="mod" :class="proof ? 'slim' : ''">
         <button class="help-btn" :class="help ? 'on' : ''" @click="help = !help" aria-label="What is this?" :aria-expanded="help">?</button>
-        <p class="help-txt" x-show="help">ProofWinter checks the trades in your PseudoWinter positions export against Bybit's real k-lines, charting where each position entered and exited and flagging any that do not hold up.</p>
+        <p class="help-txt" x-show="help">ProofWinter checks the trades in your Everwinter positions export against Bybit's real k-lines, charting where each position entered and exited and flagging any that do not hold up.</p>
 
         <div class="drop" :class="over ? 'over' : ''" @click="$refs.file.click()" @dragover.prevent="over = true" @dragleave.prevent="over = false" @drop.prevent="over = false; onFiles($event.dataTransfer.files)">
           <div class="big" x-text="busy ? 'PROVING…' : (proof ? 'UPLOAD ANOTHER EXPORT' : 'UPLOAD POSITIONS EXPORT')"></div>
-          <div class="small">Drop the pseudowinter_positions JSON here, or click to choose it</div>
+          <div class="small">Drop an Everwinter positions JSON here, or click to choose it</div>
         </div>
         <input type="file" x-ref="file" accept=".json,application/json" style="display:none" @change="onFiles($event.target.files); $event.target.value = ''">
 
@@ -371,6 +373,15 @@ const dbTx = (db, stores, mode, fn) => new Promise((res, rej) => {
 // ── helpers ──
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const dcaPoints = t => { // the DCA / AMa fills of one record, as {t, price, qty, stage, kind, est}
+  let a = Array.isArray(t.dcaFills) && t.dcaFills.length ? t.dcaFills : null;
+  if (!a) { // records without dcaFills: rebuild from the filled orders where the record carries them (trigger prices, so estimates)
+    a = []; let n = 0, m = 0;
+    for (const o of (Array.isArray(t.orders) ? t.orders : [])) if (o && o.type === 'cond' && o.filled) a.push({ t: o.filledAt, price: o.price, stage: ++n, kind: 'dca', est: true });
+    for (const o of (Array.isArray(t._amaOrders) ? t._amaOrders : [])) if (o && o.filled) a.push({ t: o.filledAt, price: o.price, stage: ++m, kind: 'ama', est: true });
+  }
+  return a.map(f => ({ t: num(f.t), price: num(f.price), qty: num(f.qty), stage: num(f.stage), kind: f.kind === 'ama' ? 'ama' : 'dca', est: !!f.est })).filter(f => f.t != null && f.price > 0);
+};
 const num = v => { const n = typeof v === 'string' ? parseFloat(v) : v; return Number.isFinite(n) ? n : null; };
 function fp(v) { v = num(v); if (v == null) return '—'; const a = Math.abs(v); return a >= 1000 ? v.toFixed(2) : a >= 1 ? v.toFixed(4) : a >= 0.01 ? v.toFixed(5) : v.toPrecision(4); }
 function fmtDT(ts) { if (!ts) return '—'; return new Date(ts).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' }); }
@@ -429,21 +440,28 @@ const inRange = (p, r) => p >= r.lo * (1 - TOL) && p <= r.hi * (1 + TOL);
 // ── export parsing ──
 function parseExport(text) {
   let d; try { d = JSON.parse(text); } catch (e) { throw new Error('the file is not valid JSON (' + e.message + ')'); }
-  if (!d || typeof d !== 'object' || Array.isArray(d)) throw new Error('the file is not a PseudoWinter export');
+  if (!d || typeof d !== 'object' || Array.isArray(d)) throw new Error('the file is not an Everwinter export');
   const type = d.exportType || (Array.isArray(d.closedTrades) ? 'positions' : '');
-  if (type === 'configs') throw new Error('this is a configs export; export Positions from PseudoWinter instead');
-  if (type === 'log') throw new Error('this is a log export; export Positions from PseudoWinter instead');
+  if (type === 'configs') throw new Error('this is a configs export; export Positions from the bot instead');
+  if (!type && d.cfg && !Array.isArray(d.closedTrades) && !Array.isArray(d.positions)) throw new Error('this is a configs export; export Positions from the bot instead');
+  if (type === 'log') throw new Error('this is a log export; export Positions from the bot instead');
   if (!Array.isArray(d.closedTrades) && !Array.isArray(d.positions)) throw new Error('no closedTrades or positions found in the file');
-  const closed = [], open = []; let rolled = 0, rolledPnl = 0; const seen = new Set();
+  const closed = [], open = []; let rolled = 0, rolledPnl = 0, skipped = 0; const seen = new Set();
   for (const t of d.closedTrades || []) {
     if (!t || typeof t !== 'object') continue;
-    if (t.reason === 'period-rollup') { rolled += (t.rollup && t.rollup.count) || 0; rolledPnl += (t.rollup && Number(t.rollup.netPnl)) || 0; continue; }
-    closed.push({ kind: 'closed', src: t, dup: t.id != null && seen.has(t.id) }); if (t.id != null) seen.add(t.id);
+    if (t.reason === 'period-rollup' || t.reason === 'rollup') { rolled += (t.rollup && t.rollup.count) || 0; rolledPnl += (t.rollup && Number(t.rollup.netPnl)) || 0; continue; }
+    let src = t;
+    if (t.reason === 'absorption') { // Psycho: a position cut in parts. The record carries the final close inside finalClose and the PnL of the whole position in totalPnl.
+      const fc = t.finalClose;
+      if (!fc || typeof fc !== 'object') { skipped++; continue; }
+      src = { dcaFills: fc.dcaFills ?? t.dcaFills, id: t.posId ?? t.id, symbol: t.symbol, reason: fc.reason || 'absorption', entryPrice: fc.entryPrice ?? t.entryPrice, origEntryPrice: fc.origEntryPrice ?? t.origEntryPrice, exitPrice: fc.exitPrice, pnl: fc.pnl, totalPnl: t.totalPnl, dcaStage: t.dcaStage, margin: t.margin, duration: t.duration, closedAt: t.closedAt ?? fc.closedAt };
+    }
+    closed.push({ kind: 'closed', src, dup: src.id != null && seen.has(src.id) }); if (src.id != null) seen.add(src.id);
   }
   for (const p of d.positions || []) if (p && typeof p === 'object' && p.symbol) open.push({ kind: 'open', src: p, dup: p.id != null && seen.has(p.id) });
-  return { items: [...closed, ...open], rolled, rolledPnl, exportedAt: d.exportedAt || '', version: d.version || '' };
+  return { items: [...closed, ...open], rolled, rolledPnl, skipped, exportedAt: d.exportedAt || '', version: d.version || '' };
 }
-// The bot's side: PseudoWinter is short. Read it from the trades' own prices, so a PseudoChaser export is not misjudged.
+// The bot's side: the Winter bots are short and the Chaser bots long. Read it from the trades' own prices, so no export is misjudged.
 function detectSide(items) {
   let s = 0, l = 0;
   for (const it of items) {
@@ -582,10 +600,11 @@ function proofWinter() {
       let text, parsed;
       try { text = await file.text(); parsed = parseExport(text); } catch (e) { this.err(e.message, file.name); return; }
       if (!parsed.items.length) { this.err('the export holds no positions to prove' + (parsed.rolled ? ' (' + parsed.rolled + ' trades are rolled up)' : ''), file.name); return; }
+      if (parsed.skipped) this.err(parsed.skipped + ' absorption record' + (parsed.skipped === 1 ? '' : 's') + ' with no final close left out, as there is no exit to prove.', file.name);
       const hash = await sha256(text);
       const side = detectSide(parsed.items);
       this.expanded = {}; this.filter = 'all'; this.shown = 50; this.hov = { id: null, text: '' }; this.pnlHov = '';
-      this.proof = { id: 'p_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: file.name, createdAt: Date.now(), exportedAt: parsed.exportedAt, version: parsed.version, side, hash, rolled: parsed.rolled, rolledPnl: parsed.rolledPnl, saved: false, results: [] };
+      this.proof = { id: 'p_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: file.name, createdAt: Date.now(), exportedAt: parsed.exportedAt || (file.lastModified ? new Date(file.lastModified).toISOString() : ''), version: parsed.version, side, hash, rolled: parsed.rolled, rolledPnl: parsed.rolledPnl, saved: false, results: [] };
       await this.run(parsed.items, side);
     },
 
@@ -617,9 +636,9 @@ function proofWinter() {
       const openedAt = closed ? (closedAt != null && dur != null && dur >= 0 ? closedAt - dur : null) : num(t.openedAt);
       return {
         _k: i + '_' + (t.id ?? ''), id: t.id ?? null, kind: it.kind, symbol: String(t.symbol || '?'), side,
-        entry: num(t.originalEntryPrice) ?? num(t.entryPrice), avgEntry: num(t.entryPrice), exit: closed ? num(t.exitPrice) : null,
+        entry: num(t.originalEntryPrice) ?? num(t.origEntryPrice) ?? num(t._origEntryPrice) ?? num(t.entryPrice), avgEntry: num(t.entryPrice), exit: closed ? num(t.exitPrice) : null,
         openedAt, closedAt, reason: closed ? (t.reason || '') : '', pnl: closed ? num(t.pnl) : null, totalPnl: closed ? (num(t.totalPnl) ?? num(t.pnl)) : null,
-        dca: num(t.dcaStage) || 0, lev: num(t.leverage), margin: num(t.margin), status: 'valid', delisted: false, checks: [], candles: [], ivMs: 60000,
+        dca: num(t.dcaStage) || 0, dcas: dcaPoints(t), lev: num(t.leverage), margin: num(t.margin), status: 'valid', delisted: false, checks: [], candles: [], ivMs: 60000,
       };
     },
     async proveOne(it, i, side, inst, now) {
@@ -721,7 +740,7 @@ function proofWinter() {
       const t0 = c[0][0], t1 = c[c.length - 1][0] + r.ivMs;
       let lo = Infinity, hi = -Infinity;
       for (const k of c) { if (k[3] < lo) lo = k[3]; if (k[2] > hi) hi = k[2]; }
-      for (const v of [r.entry, r.exit, r.avgEntry]) if (v > 0) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+      for (const v of [r.entry, r.exit, r.avgEntry, ...(r.dcas || []).map(d => d.price)]) if (v > 0) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
       const pv = (hi - lo || hi * 0.01) * 0.07; lo -= pv; hi += pv;
       return { W, H, small, pl, pr, pt, pb, pw, ph, t0, t1, lo, hi, X: t => pl + (Math.min(Math.max(t, t0), t1) - t0) / (t1 - t0) * pw, Y: v => pt + (1 - (v - lo) / (hi - lo)) * ph };
     },
@@ -756,6 +775,12 @@ function proofWinter() {
         const y = Y(r.exit), cl = col2(exOk);
         s += `<line x1="${pl}" y1="${y.toFixed(1)}" x2="${W - pr}" y2="${y.toFixed(1)}" stroke="${cl}" stroke-width=".8" stroke-dasharray="4 3" opacity=".75"/>`;
         if (xb != null) { s += `<line x1="${xb.toFixed(1)}" y1="${pt}" x2="${xb.toFixed(1)}" y2="${pt + ph}" stroke="${cl}" stroke-width=".7" opacity=".5"/>` + tri(xb, y, !down, cl) + `<text x="${Math.max(xb - 8, pl + 70).toFixed(1)}" y="${(y + (down ? 20 : -14)).toFixed(1)}" fill="${cl}" font-size="${lab}" text-anchor="end">${exOk === false ? '✗ ' : ''}EXIT ${esc(fp(r.exit))}</text>`; }
+      }
+      // DCA / AMa fills: a diamond at fill time and price (purple DCA, orange AMa), hollow when the price is an estimate
+      for (const d of (r.dcas || [])) {
+        if (d.t < t0 || d.t > t1) continue;
+        const x = X(d.t), y = Y(d.price), cl = d.kind === 'ama' ? '#ff9f43' : '#c792ff', z = small ? 4 : 5, nm = (d.kind === 'ama' ? 'AMa ' : 'DCA ') + (d.stage || '');
+        s += `<g><title>${esc(nm.trim() + ' @ ' + fp(d.price) + (d.qty ? '  qty ' + d.qty : '') + '  ' + fmtDT(d.t) + (d.est ? '  (estimated from the trigger price)' : ''))}</title><polygon points="${x.toFixed(1)},${(y - z).toFixed(1)} ${(x + z).toFixed(1)},${y.toFixed(1)} ${x.toFixed(1)},${(y + z).toFixed(1)} ${(x - z).toFixed(1)},${y.toFixed(1)}" fill="${d.est ? '#050810' : cl}" stroke="${d.est ? cl : '#050810'}" stroke-width="${d.est ? 1.2 : .8}"/>${small ? '' : `<text x="${x.toFixed(1)}" y="${(y + (down ? z + 9 : -z - 3)).toFixed(1)}" fill="${cl}" font-size="${lab}" text-anchor="middle">${d.kind === 'ama' ? 'A' : 'D'}${d.stage || ''}</text>`}</g>`;
       }
       return s + '</svg>';
     },

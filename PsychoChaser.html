@@ -1,6 +1,10 @@
 <!--
-PsychoChaser v1.10.4
+PsychoChaser v1.11.0
 Copyleft 2026 Peng Protocol — PsychoChaser fork of PsychoWinter
+
+v1.11.0 — Each triggered DCA (and AMa) add is recorded as dcaFills [{t, price, qty, stage, kind}] on the
+position and carried into closed trades and absorption finalClose, so ProofWinter can plot the points,
+mirroring PsychoWinter v1.14.0.
 
 v1.10.4 — Compact view setting is now columns, not rows: CONFIG > SIZING > Compact View Columns
 (1-8, default 3) sets tiles per row; the row cap and inner scrolling are removed.
@@ -2794,7 +2798,7 @@ function psycho() { return {
       // execution history keyed on the order's link id.
       const pendingAdds = pos.orders.filter(o => o.type==='cond' && !o.filled);
       for (const add of pendingAdds) {
-        let fillPrice = null, fillQty = null;
+        let fillPrice = null, fillQty = null, fillT = null;
 
         if (pos._live) {
           if (!add._orderLinkId) {
@@ -2809,7 +2813,7 @@ function psycho() { return {
           const fill = await this.liveCheckLadderFill(pos, add);
           if (!fill) continue;
           fillPrice = fill.price;
-          fillQty   = fill.qty;
+          fillQty   = fill.qty; fillT = fill.t || null;
         } else {
           if (mark > add.price) continue;
           fillPrice = add.price;
@@ -2818,6 +2822,7 @@ function psycho() { return {
 
         add.filled   = true;
         add.filledAt = now;
+        this._recordDcaFill(pos, 'dca', fillPrice, fillQty, fillT || now);
         const addQty = fillQty || 0;
 
         if (addQty > 0) {
@@ -2909,7 +2914,7 @@ function psycho() { return {
       if (pos._amaActive && !pos._amaCancelled && pos._amaOrders) {
         const pendingAma = pos._amaOrders.filter(o => !o.filled);
         for (const ama of pendingAma) {
-          let fillPrice = null, fillQty = null;
+          let fillPrice = null, fillQty = null, fillT = null;
 
           if (pos._live) {
             if (!ama._orderLinkId) { await this.livePlaceLadderConditional(pos, ama, 1); continue; }
@@ -2917,7 +2922,7 @@ function psycho() { return {
             const fill = await this.liveCheckLadderFill(pos, ama);
             if (!fill) continue;
             fillPrice = fill.price;
-            fillQty   = fill.qty;
+            fillQty   = fill.qty; fillT = fill.t || null;
           } else {
             if (mark < ama.price) continue;
             fillPrice = ama.price;
@@ -2926,6 +2931,7 @@ function psycho() { return {
 
           ama.filled   = true;
           ama.filledAt = now;
+          this._recordDcaFill(pos, 'ama', fillPrice, fillQty, fillT || now);
           pos._amaStage = pos._amaOrders.filter(o => o.filled).length;
 
           const addQty = fillQty || 0;
@@ -3170,6 +3176,25 @@ function psycho() { return {
     return (pos.entryPrice * size * FEE_MAKER_PCT + exitPrice * size * FEE_TAKER_PCT) / 100 * mult;
   },
 
+  // DCA / AMa fill points for ProofWinter: one {t, price, qty, stage, kind} per triggered add.
+  // price is the actual fill (live: exchange execution average; pseudo: the trigger price).
+  _recordDcaFill(pos, kind, price, qty, t) {
+    if (!Array.isArray(pos.dcaFills)) pos.dcaFills = [];
+    const stage = kind === 'ama'
+      ? (pos._amaOrders || []).filter(o => o.filled).length
+      : (pos.orders || []).filter(o => o.type === 'cond' && o.filled).length;
+    pos.dcaFills.push({ t: t || Date.now(), price: Number(price) || null, qty: Number(qty) || null, stage, kind });
+  },
+  // Fill list for a closed record. Positions opened before dcaFills existed are rebuilt from
+  // their filled orders (trigger prices, flagged est) so nothing in flight loses its points.
+  _dcaFillList(pos) {
+    if (Array.isArray(pos.dcaFills) && pos.dcaFills.length) return pos.dcaFills.map(f => ({ ...f }));
+    const out = []; let n = 0, m = 0;
+    for (const o of (pos.orders || [])) if (o.type === 'cond' && o.filled) out.push({ t: o.filledAt || null, price: o.price, qty: o.qty || null, stage: ++n, kind: 'dca', est: true });
+    for (const o of (pos._amaOrders || [])) if (o.filled) out.push({ t: o.filledAt || null, price: o.price, qty: o.qty || null, stage: ++m, kind: 'ama', est: true });
+    return out;
+  },
+
   async pseudoClosePosition(pos, reason='manual', fillPrice=null, realizedPnl=null) {
     if (_closingIds.has(pos.id)) return;
     _closingIds.add(pos.id);
@@ -3203,12 +3228,13 @@ function psycho() { return {
       dcaStage: pos.dcaStage, margin: pos.margin,
       pnl, pnlPct, fundingFee: fundFee, tradeFee, totalPnl,
       duration, closedAt: _closedAt,
+      dcaFills: this._dcaFillList(pos),
     };
     this.closedTrades.push(closed);
     // Fold into absorption tab if one exists for this position
     const _absTab = this.closedTrades.find(t => t.id === 'absorption_' + pos.id);
     if (_absTab) {
-      _absTab.finalClose = { reason, exitPrice, entryPrice: pos.entryPrice, origEntryPrice: pos._origEntryPrice ?? pos.entryPrice, pnl, pnlPct, fundingFee: fundFee, tradeFee, closedAt: _closedAt };
+      _absTab.finalClose = { dcaFills: this._dcaFillList(pos), reason, exitPrice, entryPrice: pos.entryPrice, origEntryPrice: pos._origEntryPrice ?? pos.entryPrice, pnl, pnlPct, fundingFee: fundFee, tradeFee, closedAt: _closedAt };
       _absTab.totalPnl   = parseFloat((_absTab.totalPnl + totalPnl).toFixed(6));
       _absTab.isOpen     = false;
       _absTab.closedAt   = _closedAt;
@@ -3302,11 +3328,11 @@ function psycho() { return {
     this._damaOnClose(isWin);
 
     const _closedAt = Date.now();
-    this.closedTrades.push({ id:pos.id, symbol:pos.symbol, reason, entryPrice:pos.entryPrice, origEntryPrice: pos._origEntryPrice ?? pos.entryPrice, exitPrice, dcaStage:pos.dcaStage, margin:pos.margin, pnl, pnlPct, fundingFee:fundFee, totalPnl, duration, closedAt:_closedAt });
+    this.closedTrades.push({ id:pos.id, symbol:pos.symbol, reason, entryPrice:pos.entryPrice, origEntryPrice: pos._origEntryPrice ?? pos.entryPrice, exitPrice, dcaStage:pos.dcaStage, margin:pos.margin, pnl, pnlPct, fundingFee:fundFee, totalPnl, duration, closedAt:_closedAt, dcaFills: this._dcaFillList(pos) });
     // Fold into absorption tab if one exists for this position
     const _absTab = this.closedTrades.find(t => t.id === 'absorption_' + pos.id);
     if (_absTab) {
-      _absTab.finalClose = { reason, exitPrice, entryPrice: pos.entryPrice, origEntryPrice: pos._origEntryPrice ?? pos.entryPrice, pnl, pnlPct, fundingFee: fundFee, closedAt: _closedAt };
+      _absTab.finalClose = { dcaFills: this._dcaFillList(pos), reason, exitPrice, entryPrice: pos.entryPrice, origEntryPrice: pos._origEntryPrice ?? pos.entryPrice, pnl, pnlPct, fundingFee: fundFee, closedAt: _closedAt };
       _absTab.totalPnl   = parseFloat((_absTab.totalPnl + totalPnl).toFixed(6));
       _absTab.isOpen     = false;
       _absTab.closedAt   = _closedAt;
@@ -3435,7 +3461,7 @@ function psycho() { return {
           if (laggard.totalSize <= 0) {
             // Final drain — live order already closed the exchange position above.
             // Finalise the bot record without placing a second order.
-            tab.finalClose = { reason: 'absorption', exitPrice: fillPrice, entryPrice: laggard.entryPrice, origEntryPrice: laggard._origEntryPrice ?? laggard.entryPrice, pnl: cutPnl, pnlPct: cutRoi, fundingFee: laggard._fundingAccrued ?? 0, closedAt: now };
+            tab.finalClose = { dcaFills: this._dcaFillList(laggard), reason: 'absorption', exitPrice: fillPrice, entryPrice: laggard.entryPrice, origEntryPrice: laggard._origEntryPrice ?? laggard.entryPrice, pnl: cutPnl, pnlPct: cutRoi, fundingFee: laggard._fundingAccrued ?? 0, closedAt: now };
             tab.isOpen     = false;
             tab.closedAt   = now;
             tab.duration   = now - (laggard.openedAt || now);
@@ -3618,6 +3644,7 @@ function psycho() { return {
                 if (c.l <= add.price) {
                   add.filled = true;
                   add.filledAt = c.t;
+                  this._recordDcaFill(pos, 'dca', add.price, add.qty, c.t);
                   const addQty = add.qty || 0;
                   if (addQty > 0) {
                     const newNotional = (pos.entryPrice * pos.totalSize) + (add.price * addQty);
@@ -3675,10 +3702,10 @@ function psycho() { return {
               if (closeReason === 'force') {
                 this._addForceRollup({ symbol: pos.symbol, exitPrice: closePrice, pnlPct, totalPnl, dcaStage: pos.dcaStage, margin: pos.margin, duration, isWin, id: pos.id });
               } else {
-                this.closedTrades.push({ id: pos.id, symbol: pos.symbol, reason: closeReason, entryPrice: pos.entryPrice, origEntryPrice: pos._origEntryPrice ?? pos.entryPrice, exitPrice: closePrice, dcaStage: pos.dcaStage, margin: pos.margin, pnl, pnlPct, fundingFee: fundFee, tradeFee, totalPnl, duration, closedAt });
+                this.closedTrades.push({ id: pos.id, symbol: pos.symbol, reason: closeReason, entryPrice: pos.entryPrice, origEntryPrice: pos._origEntryPrice ?? pos.entryPrice, exitPrice: closePrice, dcaStage: pos.dcaStage, margin: pos.margin, pnl, pnlPct, fundingFee: fundFee, tradeFee, totalPnl, duration, closedAt, dcaFills: this._dcaFillList(pos) });
                 const _absTabGap = this.closedTrades.find(t => t.id === 'absorption_' + pos.id);
                 if (_absTabGap) {
-                  _absTabGap.finalClose = { reason: closeReason, exitPrice: closePrice, entryPrice: pos.entryPrice, origEntryPrice: pos._origEntryPrice ?? pos.entryPrice, pnl, pnlPct, fundingFee: fundFee, tradeFee, closedAt };
+                  _absTabGap.finalClose = { dcaFills: this._dcaFillList(pos), reason: closeReason, exitPrice: closePrice, entryPrice: pos.entryPrice, origEntryPrice: pos._origEntryPrice ?? pos.entryPrice, pnl, pnlPct, fundingFee: fundFee, tradeFee, closedAt };
                   _absTabGap.totalPnl   = parseFloat((_absTabGap.totalPnl + totalPnl).toFixed(6));
                   _absTabGap.isOpen     = false;
                   _absTabGap.closedAt   = closedAt;
@@ -5201,13 +5228,13 @@ function psycho() { return {
       });
       const fills = result?.list || [];
       if (fills.length === 0) return null;
-      let totalQty = 0, totalNotional = 0;
+      let totalQty = 0, totalNotional = 0, tMax = 0;
       for (const f of fills) {
         const q = parseFloat(f.execQty || 0), p = parseFloat(f.execPrice || 0);
-        totalQty += q; totalNotional += q * p;
+        totalQty += q; totalNotional += q * p; const _et = parseInt(f.execTime || 0); if (_et > tMax) tMax = _et;
       }
       if (totalQty <= 0) return null;
-      return { price: totalNotional / totalQty, qty: totalQty };
+      return { price: totalNotional / totalQty, qty: totalQty, t: tMax || null };
     } catch(e) { return null; }
   },
 
