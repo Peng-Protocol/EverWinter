@@ -237,32 +237,18 @@ Each position uses exactly the configured notional. No DCA means no additional m
 
 | Positions | Notional | Margin per Position | Total Margin |
 |---|---|---|---|
-| 10 | $6 | $1 | $10 |
-| 10 | $12 | $2 | $20 |
+| 5 | $6 | $1 | $5 |
+| 5 | $12 | $2 | $10 |
 
-Breakout runs in binary mode, so the same sizing applies. Sizing for binary mode is simple: `total margin = positions × (notional / leverage)`. Size notional so total margin across all positions is within comfortable loss tolerance — binary SL means all positions could close at max loss simultaneously on an extreme adverse day.
+Breakout runs in binary mode, so the same sizing applies. Sizing for binary mode is simple: `total margin = positions × (notional / leverage)`. 
 
 **Psycho Mode:**
 
 DCA structure adds margin at each subsequent stage, but two other mechanisms keep that growth from running away: Loss Absorption trims oversized positions before they get too large, and Sacrifice trims the book once total allocation gets too high. Layered on top of both, the Operational Balance Cap puts a hard ceiling on any single position's DCA escalation.
 
-At default settings (50 max positions, $6 notional, 6× leverage, Operational Balance Cap on at its $500 default), the book typically uses around **$200** in allocated margin before Sacrifice starts trimming, and — because of the Operational Balance Cap — no single position's margin will grow past **$500** regardless of how far its DCA ladder runs.
+At default settings (50 max positions, $6 notional, 6× leverage, Operational Balance Cap at $500 [10% buffer], and sacrifice threshold at '9' per-slot margin), the book uses around **$450** in allocated margin before Sacrifice starts trimming, and — because of the Operational Balance Cap — no single position's margin will grow past **$450** regardless of how far its DCA ladder runs.
 
-**Sacrifice and Loss Absorption thresholds**
-
-Both of these should scale with your actual operational balance rather than sitting at defaults sized for the $200–$500 range above, once you're running a smaller book.
-
-- *Sacrifice Trigger Threshold* — set to roughly 50% of your operational balance. Example: 5 max positions and a $40 balance calls for a threshold of **4×**, landing the ceiling around $20 — half your balance, kept low deliberately for safety margin.
-- *Absorption Trigger Threshold* — set to roughly 0.01× your total balance. For the same $40 balance, that's **0.40×**. This keeps individual positions from growing too large relative to your book before Loss Absorption starts trimming them.
-
-These figures ($40 balance, 5 max positions, 4× Sacrifice, 0.40× Absorption) are the smallest configuration tested against the live setup so far. Every other setting can stay at default.
-
-**Below $40, Winter and Chaser diverge**
-
-At this size, Loss Absorption's lowered trigger threshold means cuts fire often — the book is simply too small to avoid tripping it regularly. Whether that's a problem depends on which side you're running:
-
-- **Winter (short bias), below $40**: turn **Exhumation** off, turn **Laggard Absorption** off, and set **Cascade Trigger Threshold** to **0.50×**. A bearish read struggles to pay back debt that's already been absorbed off a position — Exhumation's per-position EH TP recovery target assumes the position can climb back to a personalized recovery ROI, and at this balance the debt from frequent cuts outpaces what a short can realistically claw back. With Exhumation off, that per-position repayment path is gone — so Laggard Absorption needs to come off too, since leaving it on blocks the laggard's own EDa TP (see the Handbook's *Nuances of Laggard Absorption*), and without Exhumation, EDa TP is the only recovery path left for absorbed debt. Cascade Trigger drops to 0.50× because the default threshold is sized for a much larger book — at $40, the odds of the collective float ever reaching the normal target are low enough that cascade payback events would rarely fire at all.
-- **Chaser (long bias), below $40**: only **Laggard Absorption** needs to come off. Exhumation can stay on — a bullish read can generally pay back absorbed debt at this balance where a bearish one can't, so the per-position EH TP recovery path still works. Laggard Absorption still comes off regardless, for the same reason as Winter: it blocks EDa TP, and with cuts firing often at this size, giving the laggard the patient, widened EDa TP target is worth more than the cut-based absorption path it would otherwise use.
+Winter cannot be successfully miniturized, because the market is inherently long biased, tickers can only fall 99% but can theoretically pump to infinity, market makers are often tasked with preventing extreme downward movements. Whereas Chaser can be miniturized by setting the max positions to '5' and operational Balance Cap to '$50', the long bias works in its favour. 
 
 **Psycho Mode recommended Balance**: **$500** with default settings (50 max positions, $6 notional, 6× leverage).
 
