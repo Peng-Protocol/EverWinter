@@ -169,11 +169,11 @@ When the final DCA stage fills and absorption has reduced position margin signif
 
 ---
 
-#### Sacrifice and Retraction
+#### Sacrifice
 
-**Sacrifice** monitors allocated margin. When allocated margin exceeds 4× the baseline per-position cost, new entries pause and one recoverable position is closed each cycle until the ratio drops. Priority: positions with at least one DCA stage triggered and PnL above −3%.
+**Sacrifice** is a loss tripwire on the whole book. It compares collective unrealized PnL against a threshold set as a percentage of the Operational Balance Cap (default 2.5%). When the book's floating loss is worse than that, new entries pause and positions are closed one at a time, worst PnL first, until collective unrealized PnL is back inside the threshold. A position floor stops it from closing the book down to nothing.
 
-**Retraction** adds a separate tripwire: when collective unrealized PnL falls below −2.5× entry margin, sacrifice mode activates regardless of margin ratio.
+It deliberately does not watch allocated margin. The Operational Balance Cap already bounds how far DCA can escalate, so Sacrifice answers a different question: are the losers costing more than the book can comfortably carry? Positions already running on an exhumed recovery target are the last it cuts.
 
 ---
 
@@ -181,15 +181,15 @@ When the final DCA stage fills and absorption has reduced position margin signif
 
 When combined unrealized loss crosses a threshold, one can either close all positions at once or only the oldest — one position per trigger. The former sweeps exposure clean; the latter reduces it gradually. Use the staged approach when you want to de-risk without abandoning the book entirely.
 
-The Handbook covers the specific sacrifice and cascade variations Winter-Chaser runs in more detail.
+Winter-Chaser's own Sacrifice takes the staged route, but picks the worst position rather than the oldest. The Handbook covers the specific sacrifice and cascade variations Winter-Chaser runs in more detail.
 
 ---
 
-#### Cascade Triggers
+#### Cascade
 
-**Collective Profit Cascade (CPC)**: When total unrealized book PnL crosses 2.5× entry margin, the two most profitable positions close immediately. Banked gains pass into the laggard's deficit tally. 5-minute cooldown.
+Cascade is Sacrifice's mirror image, for a book that is deeply in profit. When collective unrealized PnL rises above a threshold set as a percentage of the Operational Balance Cap (default 2.5%), the most profitable position is closed, then the next, one at a time, until collective unrealized PnL falls back inside the threshold. Banked gains pass into the laggard's deficit tally like any other close, so a winning stretch pays down the book's debt. Only positions that clear a minimum ROI qualify, the laggard and exhumed positions are never banked, and freed slots are refilled by a fresh scan, at most once every five minutes.
 
-**Per-Position Cascade (PPC)**: When any single position's unrealized loss drops below −2.5× entry margin, the most profitable positions close, escalating in count on each successive trigger.
+An earlier per-position variant, which reacted to a single position's loss by banking winners and escalated on each trigger, has been retired. Deep individual losers are left to Loss Absorption, Exhumation and, at book level, Sacrifice.
 
 ---
 
@@ -219,8 +219,8 @@ Psycho Mode is the reactive approach in its purest form — no market astrology,
 - *Exhumation* — absorbed positions receive personalized EH TP; regular TP and laggard rules suspended
 - *DCA Delay* — prevents premature stage commitment on fast-moving tickers
 - *Second Wind* — defers SL when absorption has reduced position below expected margin
-- *Sacrifice* — closes recoverable positions when book has DCA'd heavily
-- *Cascade Triggers* — CPC and PPC; exhumed positions excluded
+- *Sacrifice* — when the book's floating loss runs past a set share of the balance cap, closes the worst positions one at a time until it recovers
+- *Cascade* — Sacrifice's mirror: when floating profit runs past a set share of the balance cap, banks the best winners one at a time; laggard and exhumed positions excluded
 - *Anti-Martingale (AMa)* (optional) — flat adds into winning positions; TP set four points past the last add. Order count is a configurable field (default seven); *Dynamic Anti-Martingale (DAMa)* (optional sub-toggle) scales that count to a live win/loss streak instead of always building the max, so a hot run gets progressively longer ladders and a cold one shrinks back to a single order
 
 **Why individual exhumation rather than collective payback**: A large reactive book with 2× DCA escalation and aggressive absorption accumulates losses faster than any single laggard could realistically recover. Each position owning its own debt is the only workable model at this scale.
@@ -244,9 +244,9 @@ Breakout runs in binary mode, so the same sizing applies. Sizing for binary mode
 
 **Psycho Mode:**
 
-DCA structure adds margin at each subsequent stage, but two other mechanisms keep that growth from running away: Loss Absorption trims oversized positions before they get too large, and Sacrifice trims the book once total allocation gets too high. Layered on top of both, the Operational Balance Cap puts a hard ceiling on any single position's DCA escalation.
+DCA structure adds margin at each subsequent stage, but two mechanisms keep that growth from running away: Loss Absorption trims oversized positions before they get too large, and the Operational Balance Cap puts a hard ceiling on DCA escalation, measured as allocated margin net of floating PnL. Sacrifice sits on top as a separate safety net. It doesn't cap allocation; it cuts the worst losers once the book's floating loss passes a set share of that same cap.
 
-At default settings (50 max positions, $6 notional, 6× leverage, Operational Balance Cap at $500 [10% buffer], and sacrifice threshold at '9' per-slot margin), the book uses around **$450** in allocated margin before Sacrifice starts trimming, and — because of the Operational Balance Cap — no single position's margin will grow past **$450** regardless of how far its DCA ladder runs.
+At default settings (50 max positions, $6 notional, 6× leverage, Operational Balance Cap at $500 [10% buffer], and Sacrifice and Cascade both at 2.5% of the cap), DCA adds are held to an effective allocation of roughly **$450** — the cap less its buffer — however far any ladder runs. Sacrifice starts cutting losers once collective floating loss reaches about **$12.50**, and Cascade starts banking winners once collective floating profit reaches the same figure.
 
 Winter cannot be successfully miniturized, because the market is inherently long biased, tickers can only fall 99% but can theoretically pump to infinity, market makers are often tasked with preventing extreme downward movements. Whereas Chaser can be miniturized by setting the max positions to '5' and operational Balance Cap to '$100', the long bias works in its favour. 
 

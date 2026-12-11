@@ -27,34 +27,94 @@ By default, Config sits on the left and Log sits on the right, with Trades tucke
 
 ## 3. Config Menu
 
-The config menu is where every dial and switch lives, organized into collapsible sections. Tap a section header to expand it.
+The config menu is where every dial and switch lives, organized into four collapsible sections: **Sizing**, **Scanning**, **Order Execution** and **Risk**. All four start collapsed every time the app launches; tap a section header to expand it. A few conventions hold throughout:
+
+- **Help text hides behind "?"** — each setting's explanation sits behind a small **?** button next to its label. Tap it to show or hide the text.
+- **Indentation shows the stack** — a setting nested under a toggle is indented with a guide line to its left: one step in for a sub-setting of a feature, two steps for a sub-setting of a sub-setting (Loss Absorption → Outlier Acceleration → Outlier Threshold). Indented settings only appear while their parent is on.
+- **Info charts sit behind chevrons** — the DCA Ladder, AMa Ladder and TP Schedule tables are collapsed by default. Tap the header (the ▶ chevron) to open one.
 
 ### Config Lock
 
 Every setting is **locked by default** when you open the app — this is intentional, so a stray tap doesn't change something mid-session. Look for the lock button at the bottom of the config list: **🔒 CONFIG LOCKED** / **🔓 CONFIG UNLOCKED**. Tap it to toggle. Once the scan is running, the lock is forced on automatically and can't be opened until you stop the scan.
 
-### Mode
-
-| Setting | What it does |
-|---|---|
-| Live Trading | Off = pseudo mode, phantom capital, no API key needed. On = real orders placed on Bybit — requires an API key and secret. |
-| API Key / Secret | Your Bybit credentials. Only needed for live mode. |
-| Testnet | Routes live orders to Bybit's testnet instead of the real exchange. |
-
 ### Sizing
+
+Everything about how big positions are, how they scale, and where they exit. It is split into four groups.
+
+#### Position Sizing
 
 | Setting | What it does |
 |---|---|
 | Leverage | Leverage applied to every position. |
 | Base Notional | The size of the very first entry on a new position. Every DCA add scales up from this. |
 | Max Positions | The ceiling on how many positions can be open at once. Scanning pauses automatically when you hit it. |
+
+The **DCA Ladder** table underneath shows exactly what each stage will cost at your current settings — trigger price, notional, margin, and running total — before you commit to anything. It is collapsed behind a chevron by default, and also lists the add-trigger percentages.
+
+#### Display & History
+
+| Setting | What it does |
+|---|---|
 | Compact View Columns | A slider from 1 to 8 (default 3): how many tiles sit side by side in the compact position view. Fewer columns give wider tiles, more columns fit more positions on screen. See the Positions Menu section. |
 | Keep Old Records | **On by default.** Changes how closed trades roll up in the Trades menu: instead of keeping a fixed number of recent trades, trades are kept as individual cards until they are older than a set number of days. See the Trades Menu section. |
-| Max Record Age | Appears while Keep Old Records is on. A slider from 1 to 30 days (default 7): trades older than this fold into the Period Rollup. Moving the slider doesn't roll anything up on the spot; the change applies on the next trade close or the periodic check. |
+| ↳ Max Record Age | Appears while Keep Old Records is on. A slider from 1 to 30 days (default 7): trades older than this fold into the Period Rollup. Moving the slider doesn't roll anything up on the spot; the change applies on the next trade close or the periodic check. |
 
-The **DCA Ladder** table underneath shows exactly what each stage will cost at your current settings — trigger price, notional, margin, and running total — before you commit to anything.
+#### DCA
 
-### Psycho Scan
+Governs what happens when a position moves against you.
+
+| Setting | What it does |
+|---|---|
+| Stages | How many DCA adds are queued beyond the initial entry. |
+| Multiplier | How much bigger each successive add is than the one before it. |
+| Anti-Martingale (AMa) | An alternate laddering mode — flat-sized adds as price falls, no take-profit until the final AMa stage. If the price reverses and a normal DCA add fires instead, AMa cancels and the position falls back to a regular take-profit. In live mode, every AMa stage is placed as a resting order on the exchange the moment the position opens, rather than one at a time — the whole ladder is meant to keep working even if the app is closed, since any stage can be the one that fires next. |
+| ↳ AMa Orders | How many AMa stages to build. A plain numeric field (default 7) — with DAMa off, this is just the fixed order count for every new position. With DAMa on, it becomes the cap DAMa's score scales up toward, so a hot streak can't pile up an unreasonable number of resting exchange orders. |
+| ↳ Dynamic Anti-Martingale (DAMa) | A sub-toggle under AMa. Instead of always building the full ladder, the order count for a new position tracks a running streak score: +1 per profitable close, −1 per loss, floored at 1. The score is global across the whole bot instance (not per-symbol), and only ever decides the count at the moment a position opens — positions already running are never resized. If nothing closes for a configurable idle window (default 6h), the score resets to 1. |
+
+Under the AMa settings, the **AMa Ladder** table (behind its own chevron) lays out each AMa stage the same way the DCA Ladder does.
+
+In live mode, DCA and AMa adds rest on Bybit as real conditional (trigger)
+orders rather than being watched for locally — the exchange enforces the
+add and fires it even if this tab is closed or your connection drops. The
+CONDITIONALS panel (see the Log Menu section) still shows the same
+information either way.
+
+Because the exchange fires those orders, the app only has to notice that
+one filled. It does that by checking Bybit's execution history, and it only
+asks once price has reached that stage's trigger. After every scan loop it
+also checks every pending stage once, to catch a wick that touched a
+trigger and came back between position-watch ticks. Binary-style positions
+with no DCA or AMa orders make no such checks at all.
+
+**Operational Balance Cap** — an optional ceiling on DCA escalation, **on by
+default** ($500). The DCA ladder normally grows exponentially (each stage some
+multiple of the last), which can run unbounded if price keeps moving
+against you. With this on, every DCA stage is checked against your total
+allocated margin minus collective floating uPnL before it's placed — if
+the full-size stage would push that figure above your set balance, the
+add is shrunk down to land just under it instead (10% under, by default).
+If even a shrunk add would fall below the exchange's minimum order size,
+that stage is skipped entirely and retried periodically — it doesn't
+place a dust order. This only mediates DCA adds; AMa and Second Wind
+ladders aren't affected by this cap.
+- *Operational Balance* — the ceiling, in dollars. Toggle off to disable
+  and let DCA escalate unbounded instead.
+- *Buffer* — how far under the ceiling a shrunk add targets, as a percent (default 10, range 0.1–10).
+
+The same balance figure sets the scale for the **Sacrifice** and **Cascade** thresholds in Risk, which are expressed as a percentage of it. With the cap off, both of those sit idle.
+
+Help-text wording (behind the **?** buttons) throughout this section is bot-specific: Chaser's copy describes long-side mechanics (adds trigger below entry, AMa scales into price rises), Winter's describes the short-side mirror — cleaned up after some leftover short-biased phrasing survived Chaser's initial port.
+
+#### Take Profit
+
+| Setting | What it does |
+|---|---|
+| Entry TP ROI | The return-on-margin target for the take-profit order, before any DCA adds happen. |
+| Whiplash Proximity | Pseudo-mode only. When price gets this close to target, a delayed check runs to make sure a fast move didn't tag the target without the app noticing. |
+
+The **TP Schedule** table (behind a chevron, collapsed by default) shows the target ROI and price-move percentage for every stage.
+
+### Scanning
 
 This is the entry logic: what the bot looks for and how often it looks.
 
@@ -70,7 +130,19 @@ This is the entry logic: what the bot looks for and how often it looks.
 
 ### Order Execution
 
-Controls how live orders are sent. It only matters in live mode; pseudo mode ignores it. Find it in the Config menu between Psycho Scan and DCA, and it follows Config Lock like every other section. Winter sells to open and buys to close; Chaser mirrors that.
+This section holds the **Mode** switches at the top, followed by the settings for how live orders are sent. It follows Config Lock like every other section.
+
+#### Mode
+
+| Setting | What it does |
+|---|---|
+| Live Trading | Off = pseudo mode, phantom capital, no API key needed. On = real orders placed on Bybit — requires an API key and secret. |
+| API Key / Secret | Your Bybit credentials. Only needed for live mode. |
+| Testnet | Routes live orders to Bybit's testnet instead of the real exchange. |
+
+#### Order Routing
+
+Controls how live orders are sent. It only matters in live mode; pseudo mode ignores it. Winter sells to open and buys to close; Chaser mirrors that.
 
 **Limit** here means a limit order priced *through* the last price by an offset, so it normally fills like a market order. A positive offset is through the price (marketable); a negative offset sits passively inside it. **Market** sends a market order. A **try** is one limit order: it waits for a fill, then gets cancelled and re-sent at a fresh last price.
 
@@ -103,64 +175,13 @@ Applies to full closes the bot sends itself: manual, force close, cascade, sacri
 
 | Setting | What it does |
 |---|---|
-| Batch size | Bail All, Cascade and Position Cascade close this many positions at once, then the next batch. Default 5, range 1–20. 1 closes strictly one at a time. A close that fails is logged and doesn't stop the rest of its batch. |
+| Batch size | Bail All closes this many positions at once, then the next batch. Default 5, range 1–20. 1 closes strictly one at a time. A close that fails is logged and doesn't stop the rest of its batch. Cascade and Sacrifice always close one position per cycle, so they don't use it. |
 
 With the defaults, a close that hasn't filled after ten limit tries (about 100 s) goes to market. Each close is sized from what the exchange actually holds, so a partial fill carries over to the next try. If the exchange rejects five close orders in a row, the close gives up with an error in the log and the position stays open. A long repricing close also holds up the position-watch loop while it runs, which is a reason to keep Close tries modest.
 
-### DCA
-
-Governs what happens when a position moves against you.
-
-| Setting | What it does |
-|---|---|
-| Stages | How many DCA adds are queued beyond the initial entry. |
-| Multiplier | How much bigger each successive add is than the one before it. |
-| Anti-Martingale (AMa) | An alternate laddering mode — flat-sized adds as price falls, no take-profit until the final AMa stage. If the price reverses and a normal DCA add fires instead, AMa cancels and the position falls back to a regular take-profit. In live mode, every AMa stage is placed as a resting order on the exchange the moment the position opens, rather than one at a time — the whole ladder is meant to keep working even if the app is closed, since any stage can be the one that fires next. |
-| AMa Orders | How many AMa stages to build. A plain numeric field (default 7) — with DAMa off, this is just the fixed order count for every new position. With DAMa on, it becomes the cap DAMa's score scales up toward, so a hot streak can't pile up an unreasonable number of resting exchange orders. |
-| Dynamic Anti-Martingale (DAMa) | A sub-toggle under AMa. Instead of always building the full ladder, the order count for a new position tracks a running streak score: +1 per profitable close, −1 per loss, floored at 1. The score is global across the whole bot instance (not per-symbol), and only ever decides the count at the moment a position opens — positions already running are never resized. If nothing closes for a configurable idle window (default 6h), the score resets to 1. |
-
-In live mode, DCA and AMa adds rest on Bybit as real conditional (trigger)
-orders rather than being watched for locally — the exchange enforces the
-add and fires it even if this tab is closed or your connection drops. The
-CONDITIONALS panel (see the Log Menu section) still shows the same
-information either way.
-
-Because the exchange fires those orders, the app only has to notice that
-one filled. It does that by checking Bybit's execution history, and it only
-asks once price has reached that stage's trigger. After every scan loop it
-also checks every pending stage once, to catch a wick that touched a
-trigger and came back between position-watch ticks. Binary-style positions
-with no DCA or AMa orders make no such checks at all.
-
-**Operational Balance Cap** — an optional ceiling on DCA escalation, **on by
-default** ($500). The DCA ladder normally grows exponentially (each stage some
-multiple of the last), which can run unbounded if price keeps moving
-against you. With this on, every DCA stage is checked against your total
-allocated margin minus collective floating uPnL before it's placed — if
-the full-size stage would push that figure above your set balance, the
-add is shrunk down to land just under it instead (1% under, by default).
-If even a shrunk add would fall below the exchange's minimum order size,
-that stage is skipped entirely and retried periodically — it doesn't
-place a dust order. This only mediates DCA adds; AMa and Second Wind
-ladders aren't affected by this cap.
-- *Operational Balance* — the ceiling, in dollars. Toggle off to disable
-  and let DCA escalate unbounded instead.
-- *Buffer* — how far under the ceiling a shrunk add targets, as a percent.
-
-Tooltip wording throughout this section is bot-specific: Chaser's copy describes long-side mechanics (adds trigger below entry, AMa scales into price rises), Winter's describes the short-side mirror — cleaned up after some leftover short-biased phrasing survived Chaser's initial port.
-
-### Take Profit
-
-| Setting | What it does |
-|---|---|
-| Entry TP ROI | The return-on-margin target for the take-profit order, before any DCA adds happen. |
-| Whiplash Proximity | Pseudo-mode only. When price gets this close to target, a delayed check runs to make sure a fast move didn't tag the target without the app noticing. |
-
-The **TP Schedule** table shows the target ROI and price-move percentage for every stage.
-
 ### Risk
 
-This is the largest section — it holds the safety nets that manage a book once positions start losing. It's split below by mechanism.
+This is the largest section — it holds the safety nets that manage a book once positions start losing. It's split below by mechanism. Each mechanism is its own option, and a setting marked ↳ is nested under the one above it.
 
 **Force Close**
 
@@ -173,42 +194,58 @@ This is the largest section — it holds the safety nets that manage a book once
 | Setting | What it does |
 |---|---|
 | Laggard Check | Designates one open position at a time as "the laggard": the one responsible for absorbing the book's collective drawdown. It closes once its own numbers clear. |
-| Age Mode | Picks the laggard by which position is oldest, instead of which has DCA'd the most. |
-| Profit Offset | How patient the laggard's exit target is. Positive numbers widen it, negative numbers make it trigger-happy. |
-| Laggard Absorption | If the laggard's numbers hit zero but it's still net negative, this bleeds the position down gradually instead of force-closing it outright, buying time for a reversal. The laggard is picked and checked every 5s alongside the rest of the position watch loop, but a cut only fires once every 5 minutes, each one trimming 5% of the laggard's remaining size until it's fully drained. |
-
-**Cascade**
-
-| Setting | What it does |
-|---|---|
-| Cascade Trigger | When the whole book's floating profit crosses a threshold, this locks some of it in by closing a couple of winning positions, seeding a payback chain toward the laggard. |
-| Cascade Trigger Threshold | How large that collective profit needs to be, expressed as a multiple of entry margin. This same number also governs Position Cascade Trigger below — one dial, two triggers. |
-| Position Cascade Trigger | The individual-position version: any single position that's lost more than the threshold amount forces a profit-take from winners to help offset it. Each time it fires without fully catching up, it escalates — closing more positions than the last time — via the PPC Escalation Multiplier. |
-| PPC Escalation Multiplier | How much more aggressive each consecutive Position Cascade Trigger firing is than the last, when it fires without fully catching up. |
-| Cascade Close Min ROI | The profit floor a position must clear before either cascade mechanism is allowed to use it as a target. |
+| ↳ Age Mode | Picks the laggard by which position is oldest, instead of which has DCA'd the most. |
+| ↳ Profit Offset | How patient the laggard's exit target is. Positive numbers widen it, negative numbers make it trigger-happy. |
+| ↳ Laggard Absorption | If the laggard's numbers hit zero but it's still net negative, this bleeds the position down gradually instead of force-closing it outright, buying time for a reversal. The laggard is picked and checked every 5s alongside the rest of the position watch loop, but a cut only fires once every 5 minutes, each one trimming 5% of the laggard's remaining size until it's fully drained. |
 
 **Loss Absorption**
 
 | Setting | What it does |
 |---|---|
 | Loss Absorption | Trims the worst-losing position at market at a regular interval, which shortens every time it fires (and resets if the position recovers). Paused while a DCA add is in flight, since that add might fix the problem on its own. |
-| Absorption Trigger Threshold | How deep a loss needs to be (as a multiple of base margin) to count as "deep enough" to trim. Numeric input field (0.05× steps, max 10×). |
-| Outlier Acceleration | If a position's margin or loss stands out from the rest of the book, absorption locks to its fastest interval and defers any cut too large to digest cleanly in one go. |
-| Outlier Threshold | How far a position has to stand out from the average of everything else to count as an outlier. |
-| Outlier Deceleration | Nudges an outlier's margin up gradually each cycle, sizing it toward the book average. In live mode, this places a real market order and updates average entry from the exchange-confirmed fill (price and quantity), the same way DCA and AMa adds do — not from a pre-order price estimate. Each add still gets a short settling window afterward before another one is considered on the same position, since the exchange needs a moment to catch up before the next margin check. |
+| ↳ Absorption Trigger Threshold | How deep a loss needs to be (as a multiple of base margin) to count as "deep enough" to trim. Numeric input field (0.05× steps, max 10×). |
+| ↳ Outlier Acceleration | If a position's margin or loss stands out from the rest of the book, absorption locks to its fastest interval and defers any cut too large to digest cleanly in one go. |
+| ↳↳ Outlier Threshold | How far a position has to stand out from the average of everything else to count as an outlier. Outlier Deceleration uses it too. |
+| ↳ Accelerated Absorption | Speeds up the absorption interval progressively through the first few DCA stages, then resets and re-accelerates after a Second Wind event. |
+
+**Outlier Deceleration**
+
+| Setting | What it does |
+|---|---|
+| Outlier Deceleration | Nudges an outlier's margin up gradually each cycle, sizing it toward the book average. In live mode, this places a real market order and updates average entry from the exchange-confirmed fill (price and quantity), the same way DCA and AMa adds do — not from a pre-order price estimate. Each add still gets a short settling window afterward before another one is considered on the same position, since the exchange needs a moment to catch up before the next margin check. It uses the Outlier Threshold set under Loss Absorption → Outlier Acceleration to decide what counts as an outlier. |
+
+**Exhumation**
+
+| Setting | What it does |
+|---|---|
 | Exhumation | A position that's had losses absorbed off it gets a personalized recovery target instead of its original take-profit, so it isn't forced to reach the original ROI to close in the green. |
+| ↳ Laggard Precedence | Off by default. When on, laggard rules win over an exhumed position's recovery target: if the laggard's ED is negative, its EH TP is ignored and normal laggard handling (absorption cut or force-close) applies. While ED is positive, the exhumed lock holds. |
+
+**Second Wind**
+
+| Setting | What it does |
+|---|---|
 | Second Wind | If the final DCA stage fills but absorption has already shrunk the position below where it "should" be at that stage, the stop-loss is delayed and the stage count is recalibrated so new adds can still queue from the current price. |
-| Accelerated Absorption | Speeds up the absorption interval progressively through the first few DCA stages, then resets and re-accelerates after a Second Wind event. |
+
+Outlier Deceleration, Exhumation and Second Wind are separate options from Loss Absorption — switching Loss Absorption off doesn't switch them off. Exhumation and Second Wind still only have something to act on once losses have actually been absorbed off a position.
 
 **Sacrifice**
 
 | Setting | What it does |
 |---|---|
-| Sacrifice | When too much of your total capital is tied up, this closes the single best eligible position each cycle until margin usage cools back down. |
-| Sacrifice Trigger Threshold | The allocation ceiling, expressed as a multiple of one slot's margin times your max positions. Numeric input field (0.25× steps, max 100×). |
-| Position Floor | Sacrifice won't close positions if doing so would drop you below this many open at once. |
-| Retraction | A second, independent tripwire: if the book's combined floating loss crosses a threshold, Sacrifice fires regardless of how much margin is actually in use. |
-| Retraction Threshold | How deep that combined loss needs to be, as a multiple of base margin. |
+| Sacrifice | A loss tripwire on the whole book. When collective uPnL is worse than the threshold, it closes positions one at a time, worst uPnL first, until collective uPnL is back inside the threshold. One close per cycle; every cycle re-checks with the loser gone. While it's active, scans and new opens are held. Positions running on an exhumed recovery target are the last it touches. |
+| ↳ Trigger Threshold | A percentage of the Operational Balance Cap (Sizing → DCA). Default 2.5, range 0.1–100. Sacrifice runs while collective uPnL is worse than minus this share of the cap — at the default $500 cap, a floating loss of $12.50. If the cap is off, Sacrifice stays idle and the setting shows a warning. |
+| ↳ Position Floor | Sacrifice won't close positions if doing so would drop you below this many open at once. Default 5, range 1–20. |
+
+**Cascade**
+
+| Setting | What it does |
+|---|---|
+| Cascade | Sacrifice's mirror, for a book that's deep in profit. When collective uPnL is above the threshold, it banks winners one at a time, best uPnL first, until collective uPnL is back inside the threshold. The gains feed the laggard's payback like any other close. One close per cycle; after a close, a refill scan runs, at most once every 5 minutes. The laggard and exhumed positions are never banked. |
+| ↳ Trigger Threshold | A percentage of the Operational Balance Cap. Default 2.5, range 0.1–100. Cascade runs while collective uPnL is above this share of the cap — $12.50 at the default $500 cap. If the cap is off, Cascade stays idle and the setting shows a warning. |
+| ↳ Close Min ROI | The profit floor a position must clear (ROI on its own margin) before Cascade may bank it. Default 3%, range 0.1–10. |
+
+**Retired settings.** Retraction (and its threshold), Position Cascade Trigger, the PPC Escalation Multiplier, and the old multiplier-based Sacrifice and Cascade thresholds no longer exist. Anything left over from an older saved config or an imported Config file is ignored, and both new thresholds start at 2.5%.
 
 ### Bot Controls
 
@@ -317,21 +354,27 @@ Pseudo and Live are tracked completely separately — separate positions, trade 
 
 A few behaviours worth understanding, since they're easy to mistake for bugs.
 
-### Opening into an about-to-trip Sacrifice threshold
+### Scans pause while Sacrifice is active
 
-**The quirk:** Sacrifice only re-evaluates on its own schedule. A single scan cycle can open several new positions back-to-back before that next evaluation happens. If your allocation was sitting just under the Sacrifice threshold when the cycle started, those new opens can push it over — and moments later, Sacrifice closes one of the very positions that just opened (or another eligible one), for no return, plus fees both ways.
+**The behaviour:** while collective uPnL is past the Sacrifice threshold, the scan opens nothing, and the check also runs between opens inside a scan cycle, so a cycle already under way stops early. Sacrifice itself closes only one position per cycle, so a deep drawdown can mean several cycles with no new entries while it works through the losers.
 
-**The safeguard:** before opening a new position, the app now estimates what total allocation would look like *after* that position lands, and compares it to the Sacrifice threshold. If opening would tip the book over, that open is skipped and logged instead of happening — and the rest of that scan cycle's queued opens are skipped too, since every position uses the same base margin, so if one open would trip it, every remaining one would as well.
-
-This only covers Sacrifice, deliberately. Cascade and Retraction both key off floating profit or loss, not margin — a freshly opened position starts at roughly zero uPnL, so it doesn't meaningfully move either of those needles the way it does allocation.
+**Why opening can't make it worse:** a freshly opened position starts at roughly zero uPnL, so it can't tip the book over the threshold the way it could when Sacrifice keyed off allocated margin. The hold simply stops the bot adding fresh positions into a book that is already past its loss limit. Cascade has no such hold; only Sacrifice pauses scanning.
 
 ### The digestibility cap isn't user-configurable
 
 Loss Absorption won't crystallize a loss bigger than roughly 2.5× base notional in a single cut — it defers oversized cuts rather than take them all at once. Unlike the trigger thresholds, this ceiling is a fixed internal safety clamp, not exposed as a setting.
 
-### Sacrifice and Position Floor can disagree with a hot book
+### Sacrifice and Position Floor can disagree with a deep-red book
 
-If your allocation is over threshold but you're also sitting at or below your configured Position Floor, Sacrifice won't close anything — it'll stay "active" (blocking new scans) without actually trimming. This is intentional: the floor exists to stop Sacrifice from closing you down to nothing, but it does mean a book can sit allocation-capped and stuck until a position closes on its own (take-profit, stop-loss, or a manual bail).
+If collective uPnL is past the Sacrifice threshold but you're also sitting at or below your configured Position Floor, Sacrifice won't close anything — it stays "active" (blocking new scans) without actually trimming. This is intentional: the floor exists to stop Sacrifice from closing you down to nothing, but it does mean a book can sit stuck until a position closes on its own (take-profit, stop-loss, or a manual bail) or the market moves back inside the threshold.
+
+### Sacrifice and Cascade need the Operational Balance Cap
+
+Both thresholds are a percentage of the Operational Balance figure itself (not the buffered ceiling). With the cap turned off, or set to zero, neither can compute a threshold and both sit idle; each shows a warning under its threshold field while that's the case.
+
+### Sacrifice doesn't spare the laggard
+
+Sacrifice picks the position with the worst uPnL, and that is often the laggard. It will close the laggard like any other position, cutting short whatever Laggard Absorption or its EDa TP was doing. Cascade works the other way: it never banks the laggard or an exhumed position.
 
 ### Funding countdown accuracy depends on the exchange, not the app
 
