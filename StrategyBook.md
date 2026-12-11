@@ -248,7 +248,7 @@ DCA structure adds margin at each subsequent stage, but two other mechanisms kee
 
 At default settings (50 max positions, $6 notional, 6× leverage, Operational Balance Cap at $500 [10% buffer], and sacrifice threshold at '9' per-slot margin), the book uses around **$450** in allocated margin before Sacrifice starts trimming, and — because of the Operational Balance Cap — no single position's margin will grow past **$450** regardless of how far its DCA ladder runs.
 
-Winter cannot be successfully miniturized, because the market is inherently long biased, tickers can only fall 99% but can theoretically pump to infinity, market makers are often tasked with preventing extreme downward movements. Whereas Chaser can be miniturized by setting the max positions to '5' and operational Balance Cap to '$50', the long bias works in its favour. 
+Winter cannot be successfully miniturized, because the market is inherently long biased, tickers can only fall 99% but can theoretically pump to infinity, market makers are often tasked with preventing extreme downward movements. Whereas Chaser can be miniturized by setting the max positions to '5' and operational Balance Cap to '$100', the long bias works in its favour. 
 
 **Psycho Mode recommended Balance**: **$500** with default settings (50 max positions, $6 notional, 6× leverage).
 
