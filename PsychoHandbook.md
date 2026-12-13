@@ -35,7 +35,7 @@ The config menu is where every dial and switch lives, organized into four collap
 
 ### Config Lock
 
-Every setting is **locked by default** when you open the app — this is intentional, so a stray tap doesn't change something mid-session. Look for the lock button at the bottom of the config list: **🔒 CONFIG LOCKED** / **🔓 CONFIG UNLOCKED**. Tap it to toggle. Once the scan is running, the lock is forced on automatically and can't be opened until you stop the scan.
+Every setting is **locked by default** when you open the app — this is intentional, so a stray tap doesn't change something mid-session. Look for the lock button at the bottom of the config list: **🔒 CONFIG LOCKED** / **🔓 CONFIG UNLOCKED**. Tap it to toggle. Starting the scan relocks everything, but you can unlock again while the bot is running to adjust risk settings live. A few settings stay fixed for the whole run because open positions' ladders and margin floors are built from them: Leverage, Base Notional, DCA Stages, DCA Multiplier, Entry TP ROI and the API key and secret. Stop the scan to change those.
 
 ### Sizing
 
@@ -212,14 +212,14 @@ This is the largest section — it holds the safety nets that manage a book once
 
 | Setting | What it does |
 |---|---|
-| Outlier Deceleration | Nudges an outlier's margin up gradually each cycle, sizing it toward the book average. In live mode, this places a real market order and updates average entry from the exchange-confirmed fill (price and quantity), the same way DCA and AMa adds do — not from a pre-order price estimate. Each add still gets a short settling window afterward before another one is considered on the same position, since the exchange needs a moment to catch up before the next margin check. It uses the Outlier Threshold set under Loss Absorption → Outlier Acceleration to decide what counts as an outlier. |
+| Outlier Deceleration | Nudges an outlier's margin up gradually each cycle, sizing it toward the book average. In live mode, this places a real market order and updates average entry from the exchange-confirmed fill (price and quantity), the same way DCA and AMa adds do — not from a pre-order price estimate. Each add still gets a short settling window afterward before another one is considered on the same position, since the exchange needs a moment to catch up before the next margin check. It uses the Outlier Threshold set under Loss Absorption → Outlier Acceleration to decide what counts as an outlier. It never regrows a position that Laggard Absorption has shed, and it waits while Loss Absorption is still trimming a position (see Cut kinds below). |
 
-**Exhumation**
+**Debt Recovery**
 
 | Setting | What it does |
 |---|---|
-| Exhumation | A position that's had losses absorbed off it gets a personalized recovery target instead of its original take-profit, so it isn't forced to reach the original ROI to close in the green. |
-| ↳ Laggard Precedence | Off by default. When on, laggard rules win over an exhumed position's recovery target: if the laggard's ED is negative, its EH TP is ignored and normal laggard handling (absorption cut or force-close) applies. While ED is positive, the exhumed lock holds. |
+| Debt Recovery | A position that Loss Absorption has cut gets a personalized recovery target instead of its original take-profit: the normal target plus the loss those cuts realised, so it isn't forced to reach the original ROI to close in the green. Only Loss Absorption cuts count as debt. Laggard Absorption cuts don't (see Cut kinds below). |
+| ↳ Laggard Precedence | Off by default. When on, laggard rules win over a Debt Recovery position's recovery target: if the laggard's ED is negative, its DR TP is ignored and normal laggard handling (absorption cut or force-close) applies. While ED is positive, the Debt Recovery lock holds. |
 
 **Second Wind**
 
@@ -227,13 +227,13 @@ This is the largest section — it holds the safety nets that manage a book once
 |---|---|
 | Second Wind | If the final DCA stage fills but absorption has already shrunk the position below where it "should" be at that stage, the stop-loss is delayed and the stage count is recalibrated so new adds can still queue from the current price. |
 
-Outlier Deceleration, Exhumation and Second Wind are separate options from Loss Absorption — switching Loss Absorption off doesn't switch them off. Exhumation and Second Wind still only have something to act on once losses have actually been absorbed off a position.
+Outlier Deceleration, Debt Recovery and Second Wind are separate options from Loss Absorption — switching Loss Absorption off doesn't switch them off. Debt Recovery and Second Wind still only have something to act on once losses have actually been absorbed off a position.
 
 **Sacrifice**
 
 | Setting | What it does |
 |---|---|
-| Sacrifice | A loss tripwire on the whole book. When collective uPnL is worse than the threshold, it closes positions one at a time, worst uPnL first, until collective uPnL is back inside the threshold. One close per cycle; every cycle re-checks with the loser gone. While it's active, scans and new opens are held. Positions running on an exhumed recovery target are the last it touches. |
+| Sacrifice | A loss tripwire on the whole book. When collective uPnL is worse than the threshold, it closes positions one at a time, worst uPnL first, until collective uPnL is back inside the threshold. One close per cycle; every cycle re-checks with the loser gone. While it's active, scans and new opens are held. Positions in Debt Recovery are the last it touches. |
 | ↳ Trigger Threshold | A percentage of the Operational Balance Cap (Sizing → DCA). Default 2.5, range 0.1–100. Sacrifice runs while collective uPnL is worse than minus this share of the cap — at the default $500 cap, a floating loss of $12.50. If the cap is off, Sacrifice stays idle and the setting shows a warning. Under the field, one line estimates the margin a single position would be using by the time that loss lands: `$63.00 Margin at Trigger · DCA5 · -$12.50 loss` at the defaults. It assumes one position carries the whole threshold loss on its own, then walks your DCA ladder (stages, multiplier, leverage, base notional, and the Operational Balance Cap's shrinking of adds) to find the stage that position would have reached. If a lone position's stop-loss would land before it could ever reach the threshold, the line reads `SL lands first · one position never trips` instead — Sacrifice then only trips when several positions bleed together. The line only appears while the cap is on. It's an estimate off the pure DCA ladder: loss absorption, fees and lot rounding aren't factored in, and neither is the Position Floor. |
 | ↳ Position Floor | Sacrifice won't close positions if doing so would drop you below this many open at once. Default 5, range 1–20. |
 
@@ -241,7 +241,7 @@ Outlier Deceleration, Exhumation and Second Wind are separate options from Loss 
 
 | Setting | What it does |
 |---|---|
-| Cascade | Sacrifice's mirror, for a book that's deep in profit. When collective uPnL is above the threshold, it banks winners one at a time, best uPnL first, until collective uPnL is back inside the threshold. The gains feed the laggard's payback like any other close. One close per cycle; after a close, a refill scan runs, at most once every 5 minutes. The laggard and exhumed positions are never banked. |
+| Cascade | Sacrifice's mirror, for a book that's deep in profit. When collective uPnL is above the threshold, it banks winners one at a time, best uPnL first, until collective uPnL is back inside the threshold. The gains feed the laggard's payback like any other close. One close per cycle; after a close, a refill scan runs, at most once every 5 minutes. The laggard and Debt Recovery positions are never banked. |
 | ↳ Trigger Threshold | A percentage of the Operational Balance Cap. Default 2.5, range 0.1–100. Cascade runs while collective uPnL is above this share of the cap — $12.50 at the default $500 cap. If the cap is off, Cascade stays idle and the setting shows a warning. |
 | ↳ Close Min ROI | The profit floor a position must clear (ROI on its own margin) before Cascade may bank it. Default 3%, range 0.1–10. |
 
@@ -256,12 +256,12 @@ Outlier Deceleration, Exhumation and Second Wind are separate options from Loss 
 
 ## 4. Positions Menu (center, always visible)
 
-Each open position gets a card. The header row shows the ticker and any status badges: **SHORT** (direction), **DCAx** (current stage), **FORCE** (past its deadline, closing), **EXHUMED** (recovering from absorbed losses), **2ND WIND** (recalibrated final stage), **LAGGARD** (currently the book's designated absorber).
+Each open position gets a card. The header row shows the ticker and any status badges: **SHORT** (direction), **DCAx** (current stage), **FORCE** (past its deadline, closing), **DEBT RECOVERY** (winning back losses that Loss Absorption cut), **2ND WIND** (recalibrated final stage), **LAGGARD** (currently the book's designated absorber).
 
 Inside the card:
 - **Entry / Mark** — current mark price, and the entry price — which, once a position has DCA'd at least once, alternates every 5 seconds between **Avg Entry** (the current averaged entry across all filled stages) and **Orig Entry** (the very first fill, before any adds). Before any DCA fires it's just a plain **Entry**, no cycling.
 - **uPnL / ROI** — unrealized profit or loss, in dollars and as a percentage of margin.
-- **TP / SL row** — shows whichever exit target currently governs the position: normal TP, an exhumed recovery target (**EH TP**), a laggard-adjusted target (**EDa TP** — only appears when Laggard Absorption is disabled; see the Laggard Absorption entry above), or a live stop-loss (**SL**, which blinks once every stage has filled).
+- **TP / SL row** — shows whichever exit target currently governs the position: normal TP, a Debt Recovery target (**DR TP**), a laggard-adjusted target (**EDa TP** — only appears when Laggard Absorption is disabled; see the Laggard Absorption entry above), or a live stop-loss (**SL**, which blinks once every stage has filled).
 - **Margin** — capital committed to this position.
 - **Funding row** — cycles through three states every five seconds: the funding fee paid or received so far, a live countdown to the position's next funding round (pulled straight from the exchange for that specific ticker, so it's accurate to whatever interval that symbol actually runs on), and the current funding rate itself — colored green when it's presently working in your favor (positive, since shorts collect on positive funding) and red when it's costing you.
 - **Age** — how long the position has been open.
@@ -281,7 +281,7 @@ Click the **allocated** text in the header to turn every position card into a sh
 
 Each tile shows:
 - The ticker.
-- **TP** and **SL** prices. TP follows the same precedence as the full card (exhumed target, then laggard-adjusted target, then a projected AMa target, then the normal TP). SL always shows the price, dimmed until the final stop-loss is actually armed.
+- **TP** and **SL** prices. TP follows the same precedence as the full card (Debt Recovery target, then laggard-adjusted target, then a projected AMa target, then the normal TP). SL always shows the price, dimmed until the final stop-loss is actually armed.
 - **uPnl** in dollars, green or red.
 - **Margin** committed to the position.
 - **Age** at the bottom left: how long the position has been open.
@@ -321,7 +321,7 @@ In pseudo mode, every close also pays an estimated trading fee, shown as a **Fee
 This is the analytical sidebar — a stack of live-updating panels, followed by the activity log itself.
 
 - **CONDITIONALS** — every position with a pending DCA order: what it's set at, what's queued behind it, and when the next one places.
-- **EXHUMED** — positions currently running on a recovery target instead of their original take-profit, with how much they've absorbed and how far they are from clearing it.
+- **DEBT RECOVERY** — positions currently running on a recovery target instead of their original take-profit, with how much debt they carry and how far they are from clearing it.
 - **SESSION** — trade count, wins, losses, net PnL, win rate, force closes, and cascade count for the current session — plus peak and current allocation: your utilized margin adjusted for floating uPnL (a loss deepens it, a profit trims it). Peak tracks the all-time high; current shows where you sit right now. Watch peak allocation for new highs as a read on whether the bot is ever concurrently over-committing.
 - **LAGGARD** — the position currently designated to absorb the book's debt, its target, and how close it is to clearing.
 - **OPEN NOW** — your best and worst position by uPnL, and whichever position has DCA'd the furthest.
@@ -373,7 +373,7 @@ Both thresholds are a percentage of the Operational Balance figure itself (not t
 
 ### Sacrifice doesn't spare the laggard
 
-Sacrifice picks the position with the worst uPnL, and that is often the laggard. It will close the laggard like any other position, cutting short whatever Laggard Absorption or its EDa TP was doing. Cascade works the other way: it never banks the laggard or an exhumed position.
+Sacrifice picks the position with the worst uPnL, and that is often the laggard. It will close the laggard like any other position, cutting short whatever Laggard Absorption or its EDa TP was doing. Cascade works the other way: it never banks the laggard or a Debt Recovery position.
 
 ### Funding countdown accuracy depends on the exchange, not the app
 
@@ -407,11 +407,21 @@ An open loss-absorption card pins to the top of the trades menu and keeps updati
 
 Estimated fees are charged when a position fully closes, not on each loss-absorption cut. A laggard that is cut down over time therefore only pays the entry fee on whatever size is left at its final close, so a heavily absorbed book looks slightly cheaper in pseudo mode than it would live.
 
+### Cut kinds
+
+Every absorption cut is tagged with who made it, and the three features treat the two kinds differently:
+
+- **Loss cut** (Loss Absorption): the position carries that loss as its own debt. Debt Recovery raises its exit target by the cut loss, and the normal TP target gets the same add-on.
+- **Laggard cut** (Laggard Absorption): the book carries that loss, spread over the other positions' lost value, so it is *not* the laggard's debt. A laggard that has only been laggard-cut gets no Debt Recovery target, isn't locked by it, and keeps being cut on schedule until it's drained or recovers. Its trade card marks these cuts **LAG**.
+- **Outlier Deceleration** never adds margin back to a position Laggard Absorption has shed, and holds off on a position Loss Absorption is still trimming (below its trigger). Once the position recovers, deceleration can resume, and Debt Recovery re-aims the target from the new margin.
+
+A position can carry both kinds. Only its loss cuts count toward Debt Recovery. Cuts saved before kinds existed count as loss cuts.
+
 ### Nuances of Laggard Absorption
 
-**Important divergence from Exhumation:** with Laggard Absorption on (the default), the laggard's exit target stays the normal TP — its ED number only decides whether a cut or a force-close fires, it never retargets the exit. The EDa TP (a widened, laggard-specific exit target, shown as **EDa TP** in the TP/SL row) only comes into play if Laggard Absorption is turned off, letting the laggard force-close against a more patient target instead of cutting into it. Exhumation's recovery target (EH TP), by contrast, always applies once losses have been absorbed off a position, with no such toggle.
+**Important divergence from Debt Recovery:** with Laggard Absorption on (the default), the laggard's exit target stays the normal TP — its ED number only decides whether a cut or a force-close fires, it never retargets the exit. The EDa TP (a widened, laggard-specific exit target, shown as **EDa TP** in the TP/SL row) only comes into play if Laggard Absorption is turned off, letting the laggard force-close against a more patient target instead of cutting into it. Debt Recovery's target (DR TP), by contrast, always applies once Loss Absorption has cut a position, with no such toggle.
   - *Why it's merged rather than a separate toggle:* this reflects a bulk-churn, cascade-oriented style of running the book — often the goal is a handful of wins across a sea of open positions to seed a cascade, and in that mode a laggard holding the book back on a widened target works against the strategy. Rather than add a second dial, EDa TP retargeting was folded into the same toggle as absorption: absorption on favors bulk churn (cut the laggard down, keep cascading), absorption off favors patience (park the laggard on a wider target and let it ride).
-  - *In live mode*, when Laggard Absorption is off and EDa TP is active, it isn't a local-only number — `liveReconcileTp` mirrors it to the exchange every tick via Bybit's native take-profit (`/v5/position/trading-stop`), the same path used for normal TP, Exhumation's EH TP, and AMa's final-stage TP. So the laggard's real resting TP order on the exchange moves with it, matching what you'd see in simulation.
+  - *In live mode*, when Laggard Absorption is off and EDa TP is active, it isn't a local-only number — `liveReconcileTp` mirrors it to the exchange every tick via Bybit's native take-profit (`/v5/position/trading-stop`), the same path used for normal TP, Debt Recovery's DR TP, and AMa's final-stage TP. So the laggard's real resting TP order on the exchange moves with it, matching what you'd see in simulation.
 
 ### DAMa's score isn't the same thing as a position's order count
 

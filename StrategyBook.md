@@ -147,11 +147,11 @@ Each position opens with an expected profit at close. The laggard's target is bu
 
 ---
 
-#### Exhumation
+#### Debt Recovery
 
-When a position carries a non-zero absorption history, its regular TP is suspended and replaced with an **EH TP** (Exhumed EDa TP) — set at the level where unrealized profit covers both the original buffered expected value and every absorbed loss the position has suffered.
+When a position carries a non-zero absorption history, its regular TP is suspended and replaced with an **RC TP** (Recovery EDa TP) — set at the level where unrealized profit covers both the original buffered expected value and every absorbed loss the position has suffered.
 
-Each further absorption cut pushes the EH TP lower. Absorbed loss grows while margin shrinks — both effects widen the required spread. The position needs a more decisive favorable move after every cut.
+Each further absorption cut pushes the EC TP lower. Absorbed loss grows while margin shrinks — both effects widen the required spread. The position needs a more decisive favorable move after every cut.
 
 ---
 
@@ -216,14 +216,14 @@ Psycho Mode is the reactive approach in its purest form — no market astrology,
 **Techniques in use:**
 - *Loss Absorption* — threshold-triggered, halving cooldown
 - *Laggard debt repository* — uncapped debt holder; non-laggard caps push overflow back to laggard
-- *Exhumation* — absorbed positions receive personalized EH TP; regular TP and laggard rules suspended
+- *Debt Recovery* — absorbed positions receive personalized EH TP; regular TP and laggard rules suspended
 - *DCA Delay* — prevents premature stage commitment on fast-moving tickers
 - *Second Wind* — defers SL when absorption has reduced position below expected margin
 - *Sacrifice* — closes recoverable positions when book has DCA'd heavily
-- *Cascade Triggers* — CPC and PPC; exhumed positions excluded
+- *Cascade Triggers* — CPC and PPC; Recovery positions excluded
 - *Anti-Martingale (AMa)* (optional) — flat adds into winning positions; TP set four points past the last add. Order count is a configurable field (default seven); *Dynamic Anti-Martingale (DAMa)* (optional sub-toggle) scales that count to a live win/loss streak instead of always building the max, so a hot run gets progressively longer ladders and a cold one shrinks back to a single order
 
-**Why individual exhumation rather than collective payback**: A large reactive book with 2× DCA escalation and aggressive absorption accumulates losses faster than any single laggard could realistically recover. Each position owning its own debt is the only workable model at this scale.
+**Why individual Recovery rather than collective payback**: A large reactive book with 2× DCA escalation and aggressive absorption accumulates losses faster than any single laggard could realistically recover. Each position owning its own debt is the only workable model at this scale.
 
 ---
 
