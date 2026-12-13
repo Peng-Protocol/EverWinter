@@ -193,7 +193,7 @@ This is the largest section — it holds the safety nets that manage a book once
 
 | Setting | What it does |
 |---|---|
-| Laggard Check | Designates one open position at a time as "the laggard": the one responsible for absorbing the book's collective drawdown. It closes once its own numbers clear. |
+| Laggard Check | Designates one open position at a time as "the laggard": the one responsible for absorbing the book's collective drawdown. It closes once its own numbers clear, exiting on its own **EDa TP** (the price where its ED reaches zero) rather than the regular TP. |
 | ↳ Age Mode | Picks the laggard by which position is oldest, instead of which has DCA'd the most. |
 | ↳ Profit Offset | How patient the laggard's exit target is. Positive numbers widen it, negative numbers make it trigger-happy. |
 | ↳ Laggard Absorption | If the laggard's numbers hit zero but it's still net negative, this bleeds the position down gradually instead of force-closing it outright, buying time for a reversal. The laggard is picked and checked every 5s alongside the rest of the position watch loop, but a cut only fires once every 5 minutes, each one trimming 5% of the laggard's remaining size until it's fully drained. |
@@ -219,7 +219,7 @@ This is the largest section — it holds the safety nets that manage a book once
 | Setting | What it does |
 |---|---|
 | Debt Recovery | A position that Loss Absorption has cut gets a personalized recovery target instead of its original take-profit: the normal target plus the loss those cuts realised, so it isn't forced to reach the original ROI to close in the green. Only Loss Absorption cuts count as debt. Laggard Absorption cuts don't (see Cut kinds below). |
-| ↳ Laggard Precedence | Off by default. When on, laggard rules win over a Debt Recovery position's recovery target: if the laggard's ED is negative, its DR TP is ignored and normal laggard handling (absorption cut or force-close) applies. While ED is positive, the Debt Recovery lock holds. |
+| ↳ Laggard Precedence | Off by default. When on, laggard rules win over a Debt Recovery position's recovery target: if the laggard's ED is negative, its RC TP is ignored everywhere (card, hit check, exchange TP) and normal laggard handling applies: an absorption cut if Laggard Absorption is on and the laggard is in loss, otherwise an exit on its EDa TP. While ED is positive, the Debt Recovery lock holds. |
 
 **Second Wind**
 
@@ -261,7 +261,7 @@ Each open position gets a card. The header row shows the ticker and any status b
 Inside the card:
 - **Entry / Mark** — current mark price, and the entry price — which, once a position has DCA'd at least once, alternates every 5 seconds between **Avg Entry** (the current averaged entry across all filled stages) and **Orig Entry** (the very first fill, before any adds). Before any DCA fires it's just a plain **Entry**, no cycling.
 - **uPnL / ROI** — unrealized profit or loss, in dollars and as a percentage of margin.
-- **TP / SL row** — shows whichever exit target currently governs the position: normal TP, a Debt Recovery target (**DR TP**), a laggard-adjusted target (**EDa TP** — only appears when Laggard Absorption is disabled; see the Laggard Absorption entry above), or a live stop-loss (**SL**, which blinks once every stage has filled).
+- **TP / SL row** — shows whichever exit target currently governs the position: normal TP, a Debt Recovery target (**RC TP**), a laggard-adjusted target (**EDa TP** — only appears when Laggard Absorption is disabled, or while a laggard is exiting; see Nuances of Laggard Absorption below), or a live stop-loss (**SL**, which blinks once every stage has filled).
 - **Margin** — capital committed to this position.
 - **Funding row** — cycles through three states every five seconds: the funding fee paid or received so far, a live countdown to the position's next funding round (pulled straight from the exchange for that specific ticker, so it's accurate to whatever interval that symbol actually runs on), and the current funding rate itself — colored green when it's presently working in your favor (positive, since shorts collect on positive funding) and red when it's costing you.
 - **Age** — how long the position has been open.
@@ -281,7 +281,7 @@ Click the **allocated** text in the header to turn every position card into a sh
 
 Each tile shows:
 - The ticker.
-- **TP** and **SL** prices. TP follows the same precedence as the full card (Debt Recovery target, then laggard-adjusted target, then a projected AMa target, then the normal TP). SL always shows the price, dimmed until the final stop-loss is actually armed.
+- **TP** and **SL** prices. TP follows the same precedence as the full card (Debt Recovery target, then laggard-adjusted target, then a projected AMa target, then the normal TP). The one exception: when Laggard Precedence has lifted a laggard's Debt Recovery lock, the laggard-adjusted target wins over the RC TP. SL always shows the price, dimmed until the final stop-loss is actually armed.
 - **uPnl** in dollars, green or red.
 - **Margin** committed to the position.
 - **Age** at the bottom left: how long the position has been open.
@@ -311,6 +311,8 @@ underneath is still the app's own running estimate of funding paid/received
 over the position's life — shown separately, not added into the headline
 number, since the two are tracked independently and aren't meant to be
 reconciled against each other.
+
+Each card also carries a **DCA** line listing the price of every DCA (and AMa) fill the position went through, in order. In pseudo mode these are the ladder trigger prices; in live mode they are the exchange's average fill prices. Positions that predate fill recording show their ladder trigger prices instead.
 
 In pseudo mode, every close also pays an estimated trading fee, shown as a **Fees (est.)** line on the card and already subtracted from the headline net PnL. The entry is charged at the lower maker rate and the exit at the higher taker rate. Roughly one close in three is hit with a random 2–3× multiplier, and that chance of a heavier hit grows as your session win rate climbs. This is deliberate: a paper book that pays only flat fees flatters itself, and the multiplier keeps the sim closer to what live fills actually cost. Treat a pseudo result as credible only after fees. Live closes show no estimate, because the exchange charges the real fee.
 
@@ -403,9 +405,9 @@ If the scan is stopped, no sync runs at all, so anything that happens on the exc
 
 An open loss-absorption card pins to the top of the trades menu and keeps updating as it absorbs, rather than sinking down among unrelated closes — but it still isn't done until the underlying position actually closes. Absorbed loss is added to net PnL as soon as it's absorbed, so read a card's full history rather than judging performance off a single cut.
 
-### Absorption cuts don't carry estimated fees
+### Absorption cuts carry their own estimated fees
 
-Estimated fees are charged when a position fully closes, not on each loss-absorption cut. A laggard that is cut down over time therefore only pays the entry fee on whatever size is left at its final close, so a heavily absorbed book looks slightly cheaper in pseudo mode than it would live.
+In pseudo mode every absorption cut (Loss Absorption and Laggard Absorption) pays an estimated fee on the **cut size alone**: the entry charged at the maker rate on the size cut away, the exit at the taker rate at the cut price. The random 2–3× multiplier from Trades applies to each cut's fee the same way it does to any close. The final close then pays only on the size still open at that moment, so nothing is charged twice and nothing is charged on the whole position per cut. Cut fees come off session PnL as each cut lands, and the absorption card's **Fees (est.)** line shows the total with a cuts / final breakdown. The fees also feed the maths: the lost value behind every position's ED / EDa TP is net of each cut's fee and of each final close's fee, and Debt Recovery's debt (so the RC TP) includes the fees of Loss Absorption cuts, so a position has to win back the cost of its own cuts. Laggard Absorption cuts aren't debt, so their fees reach the book only through ED. Live mode skips all estimates, as the exchange charges the real fees.
 
 ### Cut kinds
 
@@ -419,9 +421,17 @@ A position can carry both kinds. Only its loss cuts count toward Debt Recovery. 
 
 ### Nuances of Laggard Absorption
 
-**Important divergence from Debt Recovery:** with Laggard Absorption on (the default), the laggard's exit target stays the normal TP — its ED number only decides whether a cut or a force-close fires, it never retargets the exit. The EDa TP (a widened, laggard-specific exit target, shown as **EDa TP** in the TP/SL row) only comes into play if Laggard Absorption is turned off, letting the laggard force-close against a more patient target instead of cutting into it. Debt Recovery's target (DR TP), by contrast, always applies once Loss Absorption has cut a position, with no such toggle.
+**Important divergence from Debt Recovery:** with Laggard Absorption on (the default), the laggard's exit target stays the normal TP — its ED number only decides whether a cut or a force-close fires, it never retargets the exit. The EDa TP (a widened, laggard-specific exit target, shown as **EDa TP** in the TP/SL row) only comes into play if Laggard Absorption is turned off, letting the laggard force-close against a more patient target instead of cutting into it. Debt Recovery's target (RC TP), by contrast, always applies once Loss Absorption has cut a position, with no such toggle. The one exception is Laggard Precedence, which lets a laggard's EDa TP take over from the RC TP once its ED is negative.
   - *Why it's merged rather than a separate toggle:* this reflects a bulk-churn, cascade-oriented style of running the book — often the goal is a handful of wins across a sea of open positions to seed a cascade, and in that mode a laggard holding the book back on a widened target works against the strategy. Rather than add a second dial, EDa TP retargeting was folded into the same toggle as absorption: absorption on favors bulk churn (cut the laggard down, keep cascading), absorption off favors patience (park the laggard on a wider target and let it ride).
-  - *In live mode*, when Laggard Absorption is off and EDa TP is active, it isn't a local-only number — `liveReconcileTp` mirrors it to the exchange every tick via Bybit's native take-profit (`/v5/position/trading-stop`), the same path used for normal TP, Debt Recovery's DR TP, and AMa's final-stage TP. So the laggard's real resting TP order on the exchange moves with it, matching what you'd see in simulation.
+  - *In live mode*, when Laggard Absorption is off and EDa TP is active, it isn't a local-only number — `liveReconcileTp` mirrors it to the exchange every tick via Bybit's native take-profit (`/v5/position/trading-stop`), the same path used for normal TP, Debt Recovery's RC TP, and AMa's final-stage TP. So the laggard's real resting TP order on the exchange moves with it, matching what you'd see in simulation.
+
+**How a laggard exits on its EDa TP**
+
+The EDa TP is the price at which the laggard's ED would be exactly zero, worked out from the profit or loss the ticker has sat through plus the realised results of the positions closed around it. It is recalculated every tick (and again whenever another position closes), so it moves with the book. When enough profit has been banked elsewhere, the zero-ED price can sit at or beyond break-even, meaning the laggard is allowed to leave flat or slightly red.
+
+  - *The regular TP never closes a laggard that has an EDa TP.* In simulation the EDa TP is the only target that counts for it, matching what live mode already pushes to the exchange.
+  - *When ED reaches zero or below* and the laggard isn't being cut by Laggard Absorption (absorption off, or the laggard isn't in loss), it exits as a laggard close on its EDa TP: in simulation it fills at the EDa TP price, in live mode it closes reduce-only at market. There's a short grace delay first, and ED is checked again afterwards: if the price has moved back and ED is positive again, the laggard keeps running on the updated EDa TP instead of closing.
+  - *With Laggard Precedence on and the laggard in Debt Recovery,* a negative ED lifts the recovery lock. The RC TP is ignored and the EDa TP is calculated and pushed to the exchange in its place. If ED goes positive again, the lock holds again and the RC TP governs.
 
 ### DAMa's score isn't the same thing as a position's order count
 
