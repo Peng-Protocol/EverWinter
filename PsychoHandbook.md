@@ -65,8 +65,10 @@ Governs what happens when a position moves against you.
 
 | Setting | What it does |
 |---|---|
-| Stages | How many DCA adds are queued beyond the initial entry. |
-| Multiplier | How much bigger each successive add is than the one before it. |
+| Stages | How many DCA adds are queued beyond the initial entry. A slider from 1 to 7, default 3. The stage boxes on position cards follow this number. |
+| Multiplier | How much bigger each successive add is than the one before it. A number field from 1.5× to 100× (default 2×). |
+| Stop-Loss Distance | How far past the **last** DCA stage's trigger price the stop-loss sits, as a percent of price (not ROI). Default 3, range 0.1–50. For a short bot the SL sits above the final stage's trigger, for a long bot below it. It still only arms once the last stage has filled; before that, the card shows where it will land. The line under the field converts it to a distance from the original entry for the current ladder. Locked while the bot runs, like the rest of the DCA ladder. Replaces the old fixed rule (105% ROI on the final margin, measured from the average entry); a position with fewer stages now has a correspondingly closer SL. |
+| First Order Delay | A sub-feature of DCA Delay, **off by default**. Normally Add1 rests on the book from the moment a position opens, and only later stages wait on the 5-minute delay. With this on, Add1 is held back too: it is not placed until price has blown through its trigger. The usual 5-minute count then starts, and when it settles Add1 is placed at the price of that moment (3% beyond it, never nearer than the original trigger), with the later stages shifted by the same ratio so the ladder keeps its shape. While it waits, Add1 shows as queued on the position card. Locked while the bot runs. |
 | Anti-Martingale (AMa) | An alternate laddering mode — flat-sized adds as price falls, no take-profit until the final AMa stage. If the price reverses and a normal DCA add fires instead, AMa cancels and the position falls back to a regular take-profit. In live mode, every AMa stage is placed as a resting order on the exchange the moment the position opens, rather than one at a time — the whole ladder is meant to keep working even if the app is closed, since any stage can be the one that fires next. |
 | ↳ AMa Orders | How many AMa stages to build. A plain numeric field (default 7) — with DAMa off, this is just the fixed order count for every new position. With DAMa on, it becomes the cap DAMa's score scales up toward, so a hot streak can't pile up an unreasonable number of resting exchange orders. |
 | ↳ Dynamic Anti-Martingale (DAMa) | A sub-toggle under AMa. Instead of always building the full ladder, the order count for a new position tracks a running streak score: +1 per profitable close, −1 per loss, floored at 1. The score is global across the whole bot instance (not per-symbol), and only ever decides the count at the moment a position opens — positions already running are never resized. If nothing closes for a configurable idle window (default 6h), the score resets to 1. |
@@ -87,19 +89,19 @@ trigger and came back between position-watch ticks. Binary-style positions
 with no DCA or AMa orders make no such checks at all.
 
 **Operational Balance Cap** — an optional ceiling on DCA escalation, **on by
-default** ($500). The DCA ladder normally grows exponentially (each stage some
+default** ($250). The DCA ladder normally grows exponentially (each stage some
 multiple of the last), which can run unbounded if price keeps moving
 against you. With this on, every DCA stage is checked against your total
 allocated margin minus collective floating uPnL before it's placed — if
 the full-size stage would push that figure above your set balance, the
-add is shrunk down to land just under it instead (10% under, by default).
+add is shrunk down to land just under it instead (1% under, by default).
 If even a shrunk add would fall below the exchange's minimum order size,
 that stage is skipped entirely and retried periodically — it doesn't
 place a dust order. This only mediates DCA adds; AMa and Second Wind
 ladders aren't affected by this cap.
 - *Operational Balance* — the ceiling, in dollars. Toggle off to disable
   and let DCA escalate unbounded instead.
-- *Buffer* — how far under the ceiling a shrunk add targets, as a percent (default 10, range 0.1–10).
+- *Buffer* — how far under the ceiling a shrunk add targets, as a percent (default 1, range 0.1–10).
 
 The same balance figure sets the scale for the **Sacrifice** and **Cascade** thresholds in Risk, which are expressed as a percentage of it. With the cap off, both of those sit idle.
 
@@ -203,7 +205,7 @@ This is the largest section — it holds the safety nets that manage a book once
 | Setting | What it does |
 |---|---|
 | Loss Absorption | Trims the worst-losing position at market at a regular interval, which shortens every time it fires (and resets if the position recovers). Paused while a DCA add is in flight, since that add might fix the problem on its own. |
-| ↳ Absorption Trigger Threshold | How deep a loss needs to be (as a multiple of base margin) to count as "deep enough" to trim. Numeric input field (0.05× steps, max 10×). |
+| ↳ Absorption Trigger Threshold | How deep a loss needs to be (as a multiple of base margin) to count as "deep enough" to trim. Numeric input field (0.05× steps, max 10×). Default 2.5×. |
 | ↳ Outlier Acceleration | If a position's margin or loss stands out from the rest of the book, absorption locks to its fastest interval and defers any cut too large to digest cleanly in one go. |
 | ↳↳ Outlier Threshold | How far a position has to stand out from the average of everything else to count as an outlier. Outlier Deceleration uses it too. |
 | ↳ Accelerated Absorption | Speeds up the absorption interval progressively through the first few DCA stages, then resets and re-accelerates after a Second Wind event. |
@@ -225,7 +227,7 @@ This is the largest section — it holds the safety nets that manage a book once
 
 | Setting | What it does |
 |---|---|
-| Second Wind | If the final DCA stage fills but absorption has already shrunk the position below where it "should" be at that stage, the stop-loss is delayed and the stage count is recalibrated so new adds can still queue from the current price. |
+| Second Wind | **Off by default.** If the final DCA stage fills but absorption has already shrunk the position below where it "should" be at that stage, the stop-loss is delayed and the stage count is recalibrated so new adds can still queue from the current price. |
 
 Outlier Deceleration, Debt Recovery and Second Wind are separate options from Loss Absorption — switching Loss Absorption off doesn't switch them off. Debt Recovery and Second Wind still only have something to act on once losses have actually been absorbed off a position.
 
@@ -234,7 +236,7 @@ Outlier Deceleration, Debt Recovery and Second Wind are separate options from Lo
 | Setting | What it does |
 |---|---|
 | Sacrifice | A loss tripwire on the whole book. When collective uPnL is worse than the threshold, it closes positions one at a time, worst uPnL first, until collective uPnL is back inside the threshold. One close per cycle; every cycle re-checks with the loser gone. While it's active, scans and new opens are held. Positions in Debt Recovery are the last it touches. |
-| ↳ Trigger Threshold | A percentage of the Operational Balance Cap (Sizing → DCA). Default 2.5, range 0.1–100. Sacrifice runs while collective uPnL is worse than minus this share of the cap — at the default $500 cap, a floating loss of $12.50. If the cap is off, Sacrifice stays idle and the setting shows a warning. Under the field, one line estimates the margin a single position would be using by the time that loss lands: `$63.00 Margin at Trigger · DCA5 · -$12.50 loss` at the defaults. It assumes one position carries the whole threshold loss on its own, then walks your DCA ladder (stages, multiplier, leverage, base notional, and the Operational Balance Cap's shrinking of adds) to find the stage that position would have reached. If a lone position's stop-loss would land before it could ever reach the threshold, the line reads `SL lands first · one position never trips` instead — Sacrifice then only trips when several positions bleed together. The line only appears while the cap is on. It's an estimate off the pure DCA ladder: loss absorption, fees and lot rounding aren't factored in, and neither is the Position Floor. |
+| ↳ Trigger Threshold | A percentage of the Operational Balance Cap (Sizing → DCA). Default 2.5, range 0.1–100. Sacrifice runs while collective uPnL is worse than minus this share of the cap — at the default $250 cap, a floating loss of $6.25. If the cap is off, Sacrifice stays idle and the setting shows a warning. Under the field, one line estimates the margin a single position would be using by the time that loss lands: `$#.## Margin at Trigger · DCA# · -$#.## loss` — at the default 2.5 and a $250 cap, the loss reads -$6.25. It assumes one position carries the whole threshold loss on its own, then walks your DCA ladder (stages, multiplier, leverage, base notional, and the Operational Balance Cap's shrinking of adds) to find the stage that position would have reached. If a lone position's stop-loss would land before it could ever reach the threshold, the line reads `SL lands first · one position never trips` instead — Sacrifice then only trips when several positions bleed together. The line only appears while the cap is on. It's an estimate off the pure DCA ladder: loss absorption, fees and lot rounding aren't factored in, and neither is the Position Floor. |
 | ↳ Position Floor | Sacrifice won't close positions if doing so would drop you below this many open at once. Default 5, range 1–20. |
 
 **Cascade**
@@ -242,7 +244,7 @@ Outlier Deceleration, Debt Recovery and Second Wind are separate options from Lo
 | Setting | What it does |
 |---|---|
 | Cascade | Sacrifice's mirror, for a book that's deep in profit. When collective uPnL is above the threshold, it banks winners one at a time, best uPnL first, until collective uPnL is back inside the threshold. The gains feed the laggard's payback like any other close. One close per cycle; after a close, a refill scan runs, at most once every 5 minutes. The laggard and Debt Recovery positions are never banked. |
-| ↳ Trigger Threshold | A percentage of the Operational Balance Cap. Default 2.5, range 0.1–100. Cascade runs while collective uPnL is above this share of the cap — $12.50 at the default $500 cap. If the cap is off, Cascade stays idle and the setting shows a warning. |
+| ↳ Trigger Threshold | A percentage of the Operational Balance Cap. Default 0.2, range 0.1–100. Cascade runs while collective uPnL is above this share of the cap — $0.50 at the default $250 cap. If the cap is off, Cascade stays idle and the setting shows a warning. |
 | ↳ Close Min ROI | The profit floor a position must clear (ROI on its own margin) before Cascade may bank it. Default 3%, range 0.1–10. |
 
 **Retired settings.** Retraction (and its threshold), Position Cascade Trigger, the PPC Escalation Multiplier, and the old multiplier-based Sacrifice and Cascade thresholds no longer exist. Anything left over from an older saved config or an imported Config file is ignored, and both new thresholds start at 2.5%.
@@ -265,7 +267,7 @@ Inside the card:
 - **Margin** — capital committed to this position.
 - **Funding row** — cycles through three states every five seconds: the funding fee paid or received so far, a live countdown to the position's next funding round (pulled straight from the exchange for that specific ticker, so it's accurate to whatever interval that symbol actually runs on), and the current funding rate itself — colored green when it's presently working in your favor (positive, since shorts collect on positive funding) and red when it's costing you.
 - **Age** — how long the position has been open.
-- **Stage boxes** — a small grid showing every DCA (or AMa) stage and whether it's triggered, currently active, queued, or missed. The AMa row stretches or shrinks its column count to fit however many orders that particular position has — a single-order DAMa position shows one pill filling each row, while a long streak compresses into more, narrower pills instead of overflowing. This count is fixed at the moment the position opened and won't change even if DAMa's score moves afterward (see the DAMa entry above).
+- **Stage boxes** — a small grid with one box for the entry (0) plus one per configured DCA stage, in two rows — so 3 stages shows 4 boxes, 7 stages shows 8. Fewer boxes means wider boxes: the grid always fills the card's width, and with an odd box count the last one spans both columns. Each box shows whether that stage is triggered, currently active, queued, or missed (AMa positions show their own AMa boxes instead). The AMa row stretches or shrinks its column count to fit however many orders that particular position has — a single-order DAMa position shows one pill filling each row, while a long streak compresses into more, narrower pills instead of overflowing. This count is fixed at the moment the position opened and won't change even if DAMa's score moves afterward (see the DAMa entry above).
 - **Progress bar** — visual read on how close price is to the next stage boundary.
 - Below the card: a DCA-retry countdown (if one is pending) and a running countdown to this position's forced close deadline.
 
@@ -285,7 +287,7 @@ Each tile shows:
 - **uPnl** in dollars, green or red.
 - **Margin** committed to the position.
 - **Age** at the bottom left: how long the position has been open.
-- **DCA stage dots** at the bottom right, one per stage. They use the same colors as the full card's stage boxes: a lit dot is a stage that has triggered or is armed, the current stage glows, and a hollow dot hasn't been reached. AMa positions show one dot per AMa order.
+- **DCA stage dots** at the bottom right, one per stage — the entry plus the configured stage count, so 3 stages shows 4 dots. They use the same colors as the full card's stage boxes: a lit dot is a stage that has triggered or is armed, the current stage glows, and a hollow dot hasn't been reached. AMa positions show one dot per AMa order.
 
 Everything else (entry and mark prices, ROI, funding, progress bar, countdowns, badges) is hidden in this view. The **Compact View Columns** slider in Config > Sizing sets how many tiles sit side by side.
 
@@ -295,7 +297,9 @@ A small **Peng Protocol 2026** watermark sits centered at the bottom of the Posi
 
 ## 5. Trades Menu
 
-A running history of closed trades, most recent first — with one exception: a loss-absorption card stays pinned to the top for as long as its underlying position is still open, since that card keeps updating as new cuts land and shouldn't get buried under unrelated closes on other positions. Once that position actually closes, its card drops back into normal chronological order with everything else. Trades from the same batch event get grouped into rollup cards (Period Rollup, Force Rollup, Cascade, Swap, Funding, etc.) showing net PnL, win count, average duration, and best/worst performers for that batch, rather than flooding the list with dozens of individual lines. A **CLEAR** button wipes the closed-trade history.
+A running history of closed trades, most recent first. A loss-absorption card stays pinned to the top while its underlying position is still open, since that card keeps updating as new cuts land and shouldn't get buried under unrelated closes on other positions. The moment that position closes, the card jumps to the very top as the newest result, rather than staying where its first cut was logged. Trades from the same batch event get grouped into rollup cards (Period Rollup, Force Rollup, Cascade, Swap, Funding, etc.) showing net PnL, win count, average duration, and best/worst performers for that batch, rather than flooding the list with dozens of individual lines. A **CLEAR** button wipes the closed-trade history.
+
+**Search and paging.** A search bar at the top works like **ISOLATE** in the Positions menu: type a ticker and press Enter (or tap ISOLATE) to show only that ticker's trades, absorption cards and the rollups it appears in; tap ✕ CLEAR to go back to everything. To keep the page light, only the first 40 entries are drawn. A **more ▾** line at the bottom, with a count of how many are shown, loads 40 further each time you tap it. Isolating a ticker resets the list to its first 40.
 
 Closed trades are stored in the browser's IndexedDB (not localStorage), separately for pseudo and live mode. Trades saved by older versions in localStorage move across automatically the first time the bot loads. If IndexedDB isn't available in your browser, the bot falls back to localStorage.
 
@@ -340,7 +344,7 @@ Sits above the Activity Log so it's never scrolled out of view when opened.
 - **Import State** — loads a previously exported Config or Positions file back in.
 - **Clear Stats** — wipes session stats and trade history. Peak Allocation is left untouched, since it's meant to be a durable record.
 - **CLEAR ALL** — a full wipe: positions, trades, stats, logs, and the peak-allocation record. Cannot be undone.
-- **Reset Config** — restores every setting to its default and saves it. Live Trading, Testnet and your API key and secret are kept, so a reset can't strand you in the wrong mode or wipe your credentials. Positions, trades and stats are untouched (that's Clear Stats and CLEAR ALL). Disabled while the scan is running.
+- **Reset Config** — restores every setting to its default and saves it. Live Trading, Testnet and your API key and secret are kept, so a reset can't strand you in the wrong mode or wipe your credentials. Positions, trades and stats are untouched (that's Clear Stats and CLEAR ALL). New defaults added by an update only reach an existing install this way; saved settings are otherwise kept as they are. Disabled while the scan is running.
 - **BAIL ALL POSITIONS** — closes every open position immediately at market, for profit or loss, ignoring the Order Execution close settings. Only appears when you have positions open.
 
 ---
