@@ -1,10 +1,10 @@
 <!--
-PsychoWinter v1.25.2
+PsychoWinter v1.28.0
 Copyleft 2026 Peng Protocol — PsychoWinter fork
 
-v1.25.2 — Fix: position cards showed bare, unstyled stage numbers when a position had no resting DCA conditional (First Order Delay, price above entry); the stage-band helper threw on the empty ladder. It now uses the queued stage prices.
+v1.28.0 — Operational Balance now counts open margin, margin in resting conditionals (DCA and AMa) and unrealized losses only (profits don't free room). New entries, AMa ladders and DCA adds are held back when they wouldn't fit under the buffered cap.
 
-v1.25.1 — Config toggles: the clickable area now hugs the switch and its label instead of stretching across the whole row.
+v1.27.0 — If allocation (margin − uPnL) exceeds the Operational Balance, all positions are bailed and scanning stops. A DCA stage held back by the cap now shows "Bal. Excd".
 
    Licensed under the Apache License, Version 2.0 (the "License");
    you may not use this file except in compliance with the License.
@@ -169,7 +169,6 @@ input[type=text]:focus,input[type=password]:focus{border-color:rgba(255,32,64,.4
 .pm-tile:hover{background:var(--accent-dim)}
 .pm-tile.dca3{border-left:2px solid var(--warn)}
 .pm-tile.dca5{border-left:2px solid var(--accent)}
-.pm-tile.laggard{background:rgba(255,119,48,.06)}
 .pm-t-sym{font-size:11px;font-weight:700;color:var(--text-hi);margin-bottom:2px}
 .pm-t-row{display:flex;justify-content:space-between;gap:6px}
 .pm-t-k{color:var(--text-lo)}
@@ -180,7 +179,6 @@ input[type=text]:focus,input[type=password]:focus{border-color:rgba(255,32,64,.4
 .pcard:hover{background:var(--accent-dim)}
 .pcard.dca3{border-left:2px solid var(--warn)}
 .pcard.dca5{border-left:2px solid var(--accent)}
-.pcard.laggard{background:rgba(255,119,48,.06)}
 .pc-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
 .pc-sym{font-family:var(--mono);font-size:13px;font-weight:700;color:var(--text-hi)}
 .pc-badges{display:flex;gap:4px;align-items:center}
@@ -371,23 +369,33 @@ input[type=text]:focus,input[type=password]:focus{border-color:rgba(255,32,64,.4
           <div class="hint">Each DCA add is this multiple of the previous add (1.5× to 100×). At 2× and 7 stages, final add is 128× base.</div>
         </div>
         <div class="g">
+          <div class="lbl">Delay Multiplier <b x-text="(cfg.dcaDelayMult||5)+'m'"></b> per stage</div>
+          <input type="number" min="1" max="240" step="1" x-model.number="cfg.dcaDelayMult" :disabled="cfgLocked" @change="cfg.dcaDelayMult=Math.min(240,Math.max(1,Math.round(cfg.dcaDelayMult||5)));persist()" style="background:var(--bg-raised);color:#fff;border:1px solid var(--border-hi);border-radius:3px;padding:4px 7px;font-family:var(--mono);font-size:12px;width:60px">
+          <div class="hint">DCA delay is stage number × this.</div>
+        </div>
+        <div class="g">
           <div class="lbl">Stop-Loss distance <b x-text="(cfg.slDistPct??3)+'%'"></b> past last stage</div>
           <input type="number" min="0.1" max="50" step="0.1" x-model.number="cfg.slDistPct" :disabled="bot.running||cfgLocked" @change="cfg.slDistPct=Math.min(50,Math.max(0.1,cfg.slDistPct||3));persist()" style="background:var(--bg-raised);color:#fff;border:1px solid var(--border-hi);border-radius:3px;padding:4px 7px;font-family:var(--mono);font-size:12px;width:80px">
           <div class="hint" x-text="'The stop-loss sits this many percent of price beyond the final DCA stage\'s trigger, on the losing side. It arms when the last stage fills. At the current ladder that is about '+_slFromEntryPct().toFixed(1)+'% from the original entry.'"></div>
+        </div>
+        <div class="g">
+          <div class="lbl">Force Close <b x-text="cfg.runtimeHours+'h'"></b></div>
+          <input type="range" min="6" max="72" step="6" x-model.number="cfg.runtimeHours" :disabled="cfgLocked" @change="persist()">
+          <div class="hint">Closes any position older than this.</div>
         </div>
         <div class="g">
           <label class="tog" @click.prevent="if(!bot.running&&!cfgLocked){cfg.firstOrderDelay=!cfg.firstOrderDelay;persist()}">
             <div class="tog-t" :class="cfg.firstOrderDelay?'on':''"><div class="tog-k"></div></div>
             <span class="tog-l">First Order Delay</span>
           </label>
-          <div class="hint" style="margin-top:4px">DCA Delay sub-feature. Off: Add1 rests on the book from the start. On: Add1 is not placed. The bot waits for price to blow through its trigger, runs the usual 5 min count, then places Add1 at the price of that moment (3% beyond it, never nearer than the original trigger) and shifts the rest of the ladder along with it.</div>
+          <div class="hint" style="margin-top:4px">DCA Delay sub-feature. Off: Add1 rests on the book from the start. On: Add1 is not placed. The bot waits for price to blow through its trigger, runs the stage 1 delay count, then places Add1 at the price of that moment (3% beyond it, never nearer than the original trigger) and shifts the rest of the ladder along with it.</div>
         </div>
         <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border)">
           <label class="tog" @click.prevent="if(!cfgLocked){cfg.opBalanceEnabled=!cfg.opBalanceEnabled;persist()}">
             <div class="tog-t" :class="cfg.opBalanceEnabled?'on':''"><div class="tog-k"></div></div>
             <span class="tog-l">Operational Balance Cap</span>
           </label>
-          <div class="hint" style="margin-top:4px">Caps DCA escalation against a fixed balance instead of letting the exponential ladder run unbounded. If a stage would push (allocated − collective uPnL) above this level, the add is shrunk to land at (100 − buffer)% of it instead. Once even a shrunk add would fall below the exchange minimum, further DCA on that position is skipped until headroom frees up.</div>
+          <div class="hint" style="margin-top:4px">Counts open margin, resting conditionals and unrealized losses; holds back entries and DCA adds near it, and bails all and stops scanning above it.</div>
           <div class="lv1" x-show="cfg.opBalanceEnabled">
             <div class="lbl">Operational Balance <b x-text="'$'+(cfg.opBalance||0).toFixed(0)"></b></div>
             <input type="number" min="0" step="10" x-model.number="cfg.opBalance" :disabled="cfgLocked" @change="persist()" style="background:var(--bg-raised);color:#fff;border:1px solid var(--border-hi);border-radius:3px;padding:4px 7px;font-family:var(--mono);font-size:12px;width:80px">
@@ -615,156 +623,6 @@ input[type=text]:focus,input[type=password]:focus{border-color:rgba(255,32,64,.4
       </div>
     </div>
 
-    <!-- Risk -->
-    <div class="sec">
-      <button class="acc-hd" :class="cfgOpen.risk?'open':''" @click="cfgOpen.risk=!cfgOpen.risk">
-        <span>RISK</span>
-        <span class="acc-arrow" :class="cfgOpen.risk?'open':''">▶</span>
-      </button>
-      <div x-show="cfgOpen.risk" class="acc-body">
-        <div class="g">
-          <div class="lbl">Force Close <b x-text="cfg.runtimeHours+'h'"></b></div>
-          <input type="range" min="6" max="72" step="6" x-model.number="cfg.runtimeHours" :disabled="cfgLocked" @change="persist()">
-          <div class="hint">Hard deadline. Laggard usually fires first.</div>
-        </div>
-        <div class="sep"></div>
-        <div class="g">
-          <label class="tog" @click.prevent="if(!cfgLocked)cfg.laggardCheckEnabled=!cfg.laggardCheckEnabled;if(!cfgLocked)persist()">
-            <div class="tog-t" :class="cfg.laggardCheckEnabled?'on':''"><div class="tog-k"></div></div>
-            <span class="tog-l">Laggard Check</span>
-          </label>
-          <div class="hint" style="margin-top:4px">Oldest loser covers the book's debt. Closes when the deficit clears.</div>
-        </div>
-        <div class="g lv1" x-show="cfg.laggardCheckEnabled">
-          <label class="tog" @click.prevent="if(!cfgLocked)cfg.laggardAgeMode=!cfg.laggardAgeMode;if(!cfgLocked)persist()">
-            <div class="tog-t" :class="cfg.laggardAgeMode?'on':''"><div class="tog-k"></div></div>
-            <span class="tog-l">Age Mode</span>
-          </label>
-          <div class="hint" style="margin-top:4px">Oldest-first vs most-DCA'd-first when picking the laggard.</div>
-        </div>
-        <div class="g lv1" x-show="cfg.laggardCheckEnabled">
-          <div class="lbl">Profit Offset <b x-text="(cfg.laggardProfitOffset>=0?'+':'')+cfg.laggardProfitOffset+'%'"></b>
-            <span style="color:var(--text-lo);font-size:9px"> (×<span x-text="(1+cfg.laggardProfitOffset/100).toFixed(2)"></span> EV buffer)</span>
-          </div>
-          <input type="range" min="-90" max="200" step="10" x-model.number="cfg.laggardProfitOffset" :disabled="cfgLocked" @change="persist()">
-          <div class="hint">Positive = patient (wider target). Negative = trigger-happy.</div>
-        </div>
-        <div class="g lv1" x-show="cfg.laggardCheckEnabled">
-          <label class="tog" @click.prevent="if(!cfgLocked)cfg.laggardAbsorptionEnabled=!cfg.laggardAbsorptionEnabled;if(!cfgLocked)persist()">
-            <div class="tog-t" :class="cfg.laggardAbsorptionEnabled?'on':''"><div class="tog-k"></div></div>
-            <span class="tog-l">Laggard Absorption</span>
-          </label>
-          <div class="hint" style="margin-top:4px">ED hits zero but still in loss — bleeds it down instead of force-closing. Buys time for a reversal.</div>
-        </div>
-        <div class="sep"></div>
-        <div class="g">
-          <label class="tog" @click.prevent="if(!cfgLocked)cfg.lossAbsorptionEnabled=!cfg.lossAbsorptionEnabled;if(!cfgLocked)persist()">
-            <div class="tog-t" :class="cfg.lossAbsorptionEnabled?'on':''"><div class="tog-k"></div></div>
-            <span class="tog-l">Loss Absorption</span>
-          </label>
-          <div class="hint" style="margin-top:4px">Trims deep losers at market. Interval halves each cut, resets on recovery.</div>
-          <div class="hint" style="margin-top:6px;border-left:2px solid rgba(255,119,48,.45);padding-left:6px">Paused during DCA delay — the incoming add may fix it.</div>
-        </div>
-        <div class="g lv1" x-show="cfg.lossAbsorptionEnabled">
-          <div class="lbl">Absorption Trigger Threshold <b x-text="cfg.lossAbsorptionThresholdMult.toFixed(2)+'×'"></b> <span style="color:var(--text-lo);font-size:9px">base margin</span></div>
-          <input type="number" min="0.05" max="10" step="0.05" x-model.number="cfg.lossAbsorptionThresholdMult" :disabled="cfgLocked" @change="cfg.lossAbsorptionThresholdMult=Math.min(10,Math.max(0.05,cfg.lossAbsorptionThresholdMult||0.05));persist()" style="background:var(--bg-raised);color:#fff;border:1px solid var(--border-hi);border-radius:3px;padding:4px 7px;font-family:var(--mono);font-size:12px;width:80px">
-          <div class="hint">Loss depth, as a multiple of base margin, that qualifies a position as a deep loser.</div>
-        </div>
-        <div class="g lv1" x-show="cfg.lossAbsorptionEnabled">
-          <label class="tog" @click.prevent="if(!cfgLocked){cfg.outlierEnabled=!cfg.outlierEnabled;persist()}">
-            <div class="tog-t" :class="cfg.outlierEnabled?'on':''"><div class="tog-k"></div></div>
-            <span class="tog-l">Outlier Acceleration</span>
-          </label>
-          <div class="hint" style="margin-top:4px">Outlier position? Locks absorption to 30s minimum. Defers cuts too large to digest cleanly.</div>
-        </div>
-        <div class="g lv2" x-show="cfg.lossAbsorptionEnabled && cfg.outlierEnabled">
-          <div class="lbl">Outlier Threshold <b x-text="cfg.outlierMultiplier.toFixed(1)+'×'"></b> <span style="color:var(--text-lo);font-size:9px">avg other positions</span></div>
-          <input type="range" min="1" max="5" step="0.5" x-model.number="cfg.outlierMultiplier" :disabled="cfgLocked" @change="persist()">
-          <div class="hint">Position qualifies as outlier if its margin or loss exceeds this multiple of the average across all others.</div>
-        </div>
-        <div class="g lv1" x-show="cfg.lossAbsorptionEnabled">
-          <label class="tog" @click.prevent="if(!cfgLocked){cfg.passiveSecondWindEnabled=!cfg.passiveSecondWindEnabled;persist()}">
-            <div class="tog-t" :class="(cfg.passiveSecondWindEnabled!==false)?'on':''"><div class="tog-k"></div></div>
-            <span class="tog-l">Accelerated Absorption</span>
-          </label>
-          <div class="hint" style="margin-top:4px">Accelerates absorption at DCA stages 1/2/3 (⅔× · ⅓× · 30s). After second wind activates, interval resets to 5 min using the second-wind stage as relative stage 0, then hastens again if further stages trigger. Off: legacy interval halving per absorption cut.</div>
-        </div>
-        <div class="sep" style="margin-top:10px"></div>
-        <div class="g">
-          <label class="tog" @click.prevent="if(!cfgLocked){cfg.outlierDecelerationEnabled=!cfg.outlierDecelerationEnabled;persist()}">
-            <div class="tog-t" :class="cfg.outlierDecelerationEnabled?'on':''"><div class="tog-k"></div></div>
-            <span class="tog-l">Outlier Deceleration</span>
-          </label>
-          <div class="hint" style="margin-top:4px">Margin outlier? Adds 5% of their margin each cycle — sizes them up toward the book average.</div>
-        </div>
-        <div class="sep" style="margin-top:10px"></div>
-        <div class="g">
-          <label class="tog" @click.prevent="if(!cfgLocked){cfg.debtRecoveryEnabled=!cfg.debtRecoveryEnabled;persist()}">
-            <div class="tog-t" :class="cfg.debtRecoveryEnabled?'on':''"><div class="tog-k"></div></div>
-            <span class="tog-l">Debt Recovery</span>
-          </label>
-          <div class="hint" style="margin-top:4px">Positions that Loss Absorption has cut get a personalised Debt Recovery TP — regular TP suspended until the cut loss is won back. Laggard Absorption cuts don't count: the book carries those, not the laggard. A laggard in Debt Recovery is locked: no force-close, no laggard absorption.</div>
-        </div>
-        <div class="g lv1" x-show="cfg.debtRecoveryEnabled">
-          <label class="tog" @click.prevent="if(!cfgLocked){cfg.laggardPrecedenceEnabled=!cfg.laggardPrecedenceEnabled;persist()}">
-            <div class="tog-t" :class="cfg.laggardPrecedenceEnabled?'on':''"><div class="tog-k"></div></div>
-            <span class="tog-l">Laggard Precedence</span>
-          </label>
-          <div class="hint" style="margin-top:4px">Laggard rules win over Debt Recovery: if the laggard's ED is negative, its RC TP is ignored and normal laggard handling (absorption cut / force-close) applies. While ED is positive the Debt Recovery lock holds.</div>
-        </div>
-        <div class="sep" style="margin-top:10px"></div>
-        <div class="g">
-          <label class="tog" @click.prevent="if(!cfgLocked){cfg.secondWindEnabled=!cfg.secondWindEnabled;persist()}">
-            <div class="tog-t" :class="cfg.secondWindEnabled?'on':''"><div class="tog-k"></div></div>
-            <span class="tog-l">Second Wind</span>
-          </label>
-          <div class="hint" style="margin-top:4px">When the final DCA stage fills but absorption has reduced the position below expected margin, SL is delayed — stage count is recalibrated to the effective stage the reduced margin represents, and new DCA orders are queued from current price. Repeats each time the recalibrated final stage fills under the same condition.</div>
-        </div>
-        <div class="sep" style="margin-top:10px"></div>
-        <div class="g">
-          <label class="tog" @click.prevent="if(!cfgLocked){cfg.sacrificeEnabled=!cfg.sacrificeEnabled;persist()}">
-            <div class="tog-t" :class="cfg.sacrificeEnabled?'on':''"><div class="tog-k"></div></div>
-            <span class="tog-l">Sacrifice</span>
-          </label>
-          <div class="hint" style="margin-top:4px">Book too deep in the red? Closes positions one by one, worst uPnL first, until collective uPnL is back inside the threshold. Positions in Debt Recovery go last.</div>
-        </div>
-        <div class="g lv1" x-show="cfg.sacrificeEnabled">
-          <div class="lbl">Trigger Threshold <b x-text="(cfg.sacrificePctBal??2.5)+'%'"></b> <span style="color:var(--text-lo);font-size:9px">of balance cap (≈ −$<span x-text="_sacrificeThreshold().toFixed(2)"></span>)</span></div>
-          <input type="number" min="0.1" max="100" step="0.1" x-model.number="cfg.sacrificePctBal" :disabled="cfgLocked" @change="cfg.sacrificePctBal=Math.min(100,Math.max(0.1,cfg.sacrificePctBal||2.5));persist()" style="background:var(--bg-raised);color:#fff;border:1px solid var(--border-hi);border-radius:3px;padding:4px 7px;font-family:var(--mono);font-size:12px;width:80px">
-          <div class="hint">Sacrifice runs while collective uPnL is worse than this percentage of the Operational Balance Cap (set under Sizing → DCA).</div>
-          <div class="alert a-warn" x-show="!(cfg.opBalanceEnabled && cfg.opBalance>0)">⚠ Needs the Operational Balance Cap enabled (Sizing). Sacrifice stays idle until it is.</div>
-          <div style="margin-top:6px;font-family:var(--mono);font-size:9.5px;color:var(--text-lo)" x-data="{e:null}" x-effect="e=sacrificeSingleEst()" x-show="cfg.opBalanceEnabled && cfg.opBalance>0">
-            <template x-if="e && e.state==='trip'"><div><b style="color:var(--warn)" x-text="'$'+e.margin.toFixed(2)"></b> Margin at Trigger · <span style="color:var(--ice)" x-text="e.stage===0?'Entry':'DCA'+e.stage"></span> · <span style="color:var(--loss)" x-text="'-$'+e.loss.toFixed(2)"></span> loss</div></template>
-            <template x-if="e && e.state==='never'"><div>SL lands first · one position never trips</div></template>
-          </div>
-        </div>
-        <div class="g lv1" x-show="cfg.sacrificeEnabled">
-          <div class="lbl">Position Floor <b x-text="cfg.sacrificeFloor"></b></div>
-          <input type="range" min="1" max="20" step="1" x-model.number="cfg.sacrificeFloor" :disabled="cfgLocked" @change="persist()">
-          <div class="hint">Sacrifice won't close below this many open positions.</div>
-        </div>
-        <div class="sep" style="margin-top:10px"></div>
-        <div class="g">
-          <label class="tog" @click.prevent="if(!cfgLocked){cfg.cascadeTriggerEnabled=!cfg.cascadeTriggerEnabled;persist()}">
-            <div class="tog-t" :class="cfg.cascadeTriggerEnabled?'on':''"><div class="tog-k"></div></div>
-            <span class="tog-l">Cascade</span>
-          </label>
-          <div class="hint" style="margin-top:4px">Mirror of Sacrifice. Book deeply in profit? Banks winners one by one, best uPnL first, until collective uPnL is back inside the threshold, then re-scans (at most every 5 min) to refill the slots. The laggard and positions in Debt Recovery are never banked.</div>
-        </div>
-        <div class="g lv1" x-show="cfg.cascadeTriggerEnabled">
-          <div class="lbl">Trigger Threshold <b x-text="(cfg.cascadePctBal??2.5)+'%'"></b> <span style="color:var(--text-lo);font-size:9px">of balance cap (≈ +$<span x-text="_cascadeThreshold().toFixed(2)"></span>)</span></div>
-          <input type="number" min="0.1" max="100" step="0.1" x-model.number="cfg.cascadePctBal" :disabled="cfgLocked" @change="cfg.cascadePctBal=Math.min(100,Math.max(0.1,cfg.cascadePctBal||2.5));persist()" style="background:var(--bg-raised);color:#fff;border:1px solid var(--border-hi);border-radius:3px;padding:4px 7px;font-family:var(--mono);font-size:12px;width:80px">
-          <div class="hint">Cascade runs while collective uPnL is above this percentage of the Operational Balance Cap (set under Sizing → DCA).</div>
-          <div class="alert a-warn" x-show="!(cfg.opBalanceEnabled && cfg.opBalance>0)">⚠ Needs the Operational Balance Cap enabled (Sizing). Cascade stays idle until it is.</div>
-        </div>
-        <div class="g lv1" x-show="cfg.cascadeTriggerEnabled">
-          <div class="lbl">Close Min ROI <b x-text="cfg.cascadeMinRoiPct.toFixed(1)+'%'"></b> <span style="color:var(--text-lo);font-size:9px">(≈ $<span x-text="(cfg.minNotional/cfg.leverage*cfg.cascadeMinRoiPct/100).toFixed(2)"></span>)</span></div>
-          <input type="range" min="0.1" max="10" step="0.1" x-model.number="cfg.cascadeMinRoiPct" :disabled="cfgLocked" @change="persist()">
-          <div class="hint">Min profit (ROI on the position's own margin) to qualify as a cascade target.</div>
-        </div>
-      </div>
-    </div>
-
     <!-- Bot controls -->
     <div class="sec" style="padding:14px;text-align:center">
       <div style="margin-bottom:8px">
@@ -786,7 +644,7 @@ input[type=text]:focus,input[type=password]:focus{border-color:rgba(255,32,64,.4
       </div>
     </div>
     <!-- Empty-state flavor -->
-    <div x-show="!cfgOpen.sizing && !cfgOpen.scan && !cfgOpen.exec && !cfgOpen.risk"
+    <div x-show="!cfgOpen.sizing && !cfgOpen.scan && !cfgOpen.exec"
          style="padding:40px 20px;text-align:center;pointer-events:none;user-select:none">
       <div style="font-size:32px;margin-bottom:12px;opacity:0.18;line-height:1"><svg class="pw-bear" aria-hidden="true"><use href="#pw-bear"/></svg></div>
       <div style="font-family:var(--mono);font-size:10px;letter-spacing:2.5px;color:var(--text-lo);text-transform:uppercase;opacity:0.45">Test your might</div>
@@ -857,7 +715,7 @@ input[type=text]:focus,input[type=password]:focus{border-color:rgba(255,32,64,.4
 
     <template x-for="pos in (cfg.compactPosView ? [] : _visiblePositions())" :key="pos.id">
       <div class="pcard"
-        :class="(pos.dcaStage>=5?'dca5':pos.dcaStage>=3?'dca3':'')+' '+(isLaggard(pos)?'laggard':'')">
+        :class="(pos.dcaStage>=5?'dca5':pos.dcaStage>=3?'dca3':'')">
         <div class="pc-top">
           <div style="display:flex;align-items:center;gap:6px">
             <span class="pc-sym" x-text="pos.symbol.replace('USDT','')"></span>
@@ -868,9 +726,6 @@ input[type=text]:focus,input[type=password]:focus{border-color:rgba(255,32,64,.4
             <span class="badge badge-stage" x-show="pos.dcaStage>0" x-text="'DCA'+pos.dcaStage"></span>
             <span class="badge" :style="pos.phase==='force'?'color:var(--accent);border-color:rgba(255,32,64,.4)':'color:var(--text-lo);border-color:var(--border)'"
               x-show="pos.phase==='force'">FORCE</span>
-            <span class="badge" style="color:var(--ice);border-color:rgba(80,220,220,.35)" x-show="pos._debtRecovery && cfg.debtRecoveryEnabled!==false">DEBT RECOVERY</span>
-            <span class="badge" style="color:#aabbff;border-color:rgba(150,180,255,.35)" x-show="pos._secondWindApplied && cfg.secondWindEnabled!==false">2ND WIND</span>
-            <span class="badge" style="color:var(--warn);border-color:rgba(255,119,48,.35)" x-show="isLaggard(pos) && !(pos._debtRecovery && cfg.debtRecoveryEnabled!==false)">LAGGARD</span>
           </div>
         </div>
 
@@ -891,8 +746,8 @@ input[type=text]:focus,input[type=password]:focus{border-color:rgba(255,32,64,.4
               x-text="(()=>{const roi=pos.margin>0?(pos.upnl||0)/pos.margin*100:0;return (roi>=0?'+':'')+roi.toFixed(1)+'%'})()"></span>
           </div>
           <div class="pc-row">
-            <span class="pc-k" :style="(()=>{void tick;const allFilled=pos.dcaStage>=(pos._stageCount||7);const sl=pos._slFinalSet&&(allFilled?Math.floor(tick/5)%2===1:true);return sl?'color:var(--short)':((pos._debtRecovery&&pos._debtRecoveryTpPrice&&cfg.debtRecoveryEnabled!==false)?'color:var(--ice)':(isLaggard(pos)&&pos._edaTpPrice?'color:var(--warn)':''));})()" x-text="(()=>{void tick;const allFilled=pos.dcaStage>=(pos._stageCount||7);const sl=pos._slFinalSet&&(allFilled?Math.floor(tick/5)%2===1:true);return sl?'SL':((pos._debtRecovery&&pos._debtRecoveryTpPrice&&cfg.debtRecoveryEnabled!==false)?'RC TP':(isLaggard(pos)&&pos._edaTpPrice?'EDa TP':'TP'))})()"></span>
-            <span class="pc-v" :class="(()=>{void tick;const allFilled=pos.dcaStage>=(pos._stageCount||7);const sl=pos._slFinalSet&&(allFilled?Math.floor(tick/5)%2===1:true);if(sl)return'loss';if(pos._debtRecovery&&pos._debtRecoveryTpPrice&&cfg.debtRecoveryEnabled!==false)return(pos.markPrice||0)<=(pos._debtRecoveryTpPrice||0)?'profit':'warn';if(isLaggard(pos)&&pos._edaTpPrice)return(pos.markPrice||0)<=(pos._edaTpPrice||0)?'profit':'warn';return'profit';})()" x-text="(()=>{void tick;const allFilled=pos.dcaStage>=(pos._stageCount||7);const sl=pos._slFinalSet&&(allFilled?Math.floor(tick/5)%2===1:true);if(sl){const roi=(pos.entryPrice-pos.slPrice)/pos.entryPrice*pos.leverage*100;return fmtP(pos.slPrice)+(pos.slPrice&&pos.entryPrice?' ('+(roi>=0?'+':'')+roi.toFixed(1)+'%)':'');}if(pos._debtRecovery&&pos._debtRecoveryTpPrice&&cfg.debtRecoveryEnabled!==false){const p=pos._debtRecoveryTpPrice||0;const roi=(pos.entryPrice-p)/pos.entryPrice*pos.leverage*100;return fmtP(p)+' ('+(roi>=0?'+':'')+roi.toFixed(1)+'%)';}if(isLaggard(pos)&&pos._edaTpPrice){const p=pos._edaTpPrice||0;const roi=(pos.entryPrice-p)/pos.entryPrice*pos.leverage*100;return fmtP(p)+' ('+(roi>=0?'+':'')+roi.toFixed(1)+'%)';}if(!pos.currentTpPrice&&pos._amaActive&&!pos._amaCancelled&&pos._amaOrders&&pos._amaOrders.length){const proj=pos._amaOrders[pos._amaOrders.length-1].finalTp;if(proj>0)return fmtP(proj)+' (n/a)';}const roi=(pos.entryPrice-pos.currentTpPrice)/pos.entryPrice*pos.leverage*100;return fmtP(pos.currentTpPrice)+(pos.currentTpPrice&&pos.entryPrice?' ('+(roi>=0?'+':'')+roi.toFixed(1)+'%)':'');})()"></span>
+            <span class="pc-k" :style="(()=>{void tick;const allFilled=pos.dcaStage>=(pos._stageCount||7);const sl=pos._slFinalSet&&(allFilled?Math.floor(tick/5)%2===1:true);return sl?'color:var(--short)':'';})()" x-text="(()=>{void tick;const allFilled=pos.dcaStage>=(pos._stageCount||7);const sl=pos._slFinalSet&&(allFilled?Math.floor(tick/5)%2===1:true);return sl?'SL':'TP';})()"></span>
+            <span class="pc-v" :class="(()=>{void tick;const allFilled=pos.dcaStage>=(pos._stageCount||7);const sl=pos._slFinalSet&&(allFilled?Math.floor(tick/5)%2===1:true);if(sl)return'loss';return'profit';})()" x-text="(()=>{void tick;const allFilled=pos.dcaStage>=(pos._stageCount||7);const sl=pos._slFinalSet&&(allFilled?Math.floor(tick/5)%2===1:true);if(sl){const roi=(pos.entryPrice-pos.slPrice)/pos.entryPrice*pos.leverage*100;return fmtP(pos.slPrice)+(pos.slPrice&&pos.entryPrice?' ('+(roi>=0?'+':'')+roi.toFixed(1)+'%)':'');}if(!pos.currentTpPrice&&pos._amaActive&&!pos._amaCancelled&&pos._amaOrders&&pos._amaOrders.length){const proj=pos._amaOrders[pos._amaOrders.length-1].finalTp;if(proj>0)return fmtP(proj)+' (n/a)';}const roi=(pos.entryPrice-pos.currentTpPrice)/pos.entryPrice*pos.leverage*100;return fmtP(pos.currentTpPrice)+(pos.currentTpPrice&&pos.entryPrice?' ('+(roi>=0?'+':'')+roi.toFixed(1)+'%)':'');})()"></span>
           </div>
           <div class="pc-row"><span class="pc-k">Margin</span><span class="pc-v" x-text="'$'+pos.margin.toFixed(2)"></span></div>
           <div class="pc-row">
@@ -1000,8 +855,8 @@ input[type=text]:focus,input[type=password]:focus{border-color:rgba(255,32,64,.4
         </div>
 
         <div class="pc-acts">
-          <span x-show="pos._nextDcaPlaceAt" style="font-family:var(--mono);font-size:8.5px;color:var(--warn)">
-            DCA retry in: <span x-text="(()=>{void tick;const ms=Math.max(0,(pos._nextDcaPlaceAt||0)-Date.now());const m=Math.floor(ms/60000);const s=Math.floor((ms%60000)/1000);return m+'m '+String(s).padStart(2,'0')+'s'})()"></span>
+          <span x-show="pos._nextDcaPlaceAt || _isBalCapped(pos)" style="font-family:var(--mono);font-size:8.5px;color:var(--warn)">
+            DCA retry<span x-show="!_isBalCapped(pos)"> in</span>: <span x-text="(()=>{void tick;if(_isBalCapped(pos))return 'Bal. Excd';const ms=Math.max(0,(pos._nextDcaPlaceAt||0)-Date.now());const m=Math.floor(ms/60000);const s=Math.floor((ms%60000)/1000);return m+'m '+String(s).padStart(2,'0')+'s'})()"></span>
           </span>
           <span style="font-family:var(--mono);font-size:8.5px;color:var(--text-lo)">
             Force close in: <span style="color:var(--warn)" x-text="(()=>{void tick;const ms=Math.max(0,pos.openedAt+(cfg.runtimeHours*3600000)-Date.now());const h=Math.floor(ms/3600000);const m=Math.floor((ms%3600000)/60000);return h+'h '+m+'m'})()"></span>
@@ -1012,13 +867,14 @@ input[type=text]:focus,input[type=password]:focus{border-color:rgba(255,32,64,.4
     <!-- Compact tile view (toggled by clicking "allocated" in the header) -->
     <div class="pm-tiles" x-show="cfg.compactPosView && positions.length>0" :style="'--pm-cols:'+(cfg.compactCols||3)">
       <template x-for="pos in (cfg.compactPosView ? _visiblePositions() : [])" :key="pos.id">
-        <div class="pm-tile" :class="(pos.dcaStage>=5?'dca5':pos.dcaStage>=3?'dca3':'')+' '+(isLaggard(pos)?'laggard':'')">
+        <div class="pm-tile" :class="(pos.dcaStage>=5?'dca5':pos.dcaStage>=3?'dca3':'')">
           <div class="pm-t-sym" x-text="pos.symbol.replace('USDT','')"></div>
           <div class="pm-t-row"><span class="pm-t-k">TP</span><span class="profit" x-text="_tileTp(pos)"></span></div>
           <div class="pm-t-row"><span class="pm-t-k">SL</span><span class="loss" :style="pos._slFinalSet?'':'opacity:.55'" x-text="_tileSl(pos)"></span></div>
           <div class="pm-t-row"><span class="pm-t-k">uPnl</span><span :class="(pos.upnl||0)>=0?'profit':'loss'" x-text="((pos.upnl||0)>=0?'+':'')+(pos.upnl||0).toFixed(2)"></span></div>
           <div class="pm-t-row"><span class="pm-t-k">Margin</span><span style="color:var(--text-hi)" x-text="'$'+(pos.margin||0).toFixed(2)"></span></div>
           <div class="pm-t-age" x-text="(()=>{void tick;const ms=Date.now()-pos.openedAt;return Math.floor(ms/3600000)+'h '+Math.floor((ms%3600000)/60000)+'m'})()"></div>
+          <div x-show="_isBalCapped(pos)" style="font-family:var(--mono);font-size:8px;color:var(--warn)">Bal. Excd</div>
           <div class="pm-dots">
             <template x-for="(d,i) in _stageDots(pos)" :key="i">
               <span class="pm-dot" :style="'border-color:'+d.c+';background:'+(d.lit?d.c:'transparent')+(d.cur?';box-shadow:0 0 4px '+d.c:'')"></span>
@@ -1186,7 +1042,7 @@ input[type=text]:focus,input[type=password]:focus{border-color:rgba(255,32,64,.4
         }).map(p=>{
           const activeCond = p.orders?.find(o=>o.type==='cond'&&!o.filled);
           const nextQueued = p._dcaDelayQueue?.[0]||null;
-          return { sym:p.symbol.replace('USDT',''), activeCond, nextQueued, nextAt:p._nextDcaPlaceAt||null, queueLen:(p._dcaDelayQueue||[]).length, stage:p.dcaStage||0 };
+          return { sym:p.symbol.replace('USDT',''), activeCond, nextQueued, nextAt:p._nextDcaPlaceAt||null, capped:_isBalCapped(p), queueLen:(p._dcaDelayQueue||[]).length, stage:p.dcaStage||0 };
         });
       },
       get live(){ return this.rows.filter(r=>r.activeCond).length; },
@@ -1218,49 +1074,7 @@ input[type=text]:focus,input[type=password]:focus{border-color:rgba(255,32,64,.4
             <span :style="r.nextQueued&&!r.activeCond?'color:rgba(255,119,48,.65)':'color:var(--text-lo)'"
                   x-text="r.nextQueued?(r.nextQueued.label+' @ '+fmtP(r.nextQueued.price)+(r.queueLen>1?' +'+(r.queueLen-1)+'…':'')):'—'"></span>
             <span style="color:var(--warn)"
-                  x-text="(()=>{void tick;if(!r.nextAt)return r.activeCond?'live':'—';const ms=Math.max(0,r.nextAt-Date.now());const m=Math.floor(ms/60000);const s=Math.floor((ms%60000)/1000);return m+'m '+String(s).padStart(2,'0')+'s'})()"></span>
-          </div>
-        </template>
-      </div>
-    </div>
-
-    <!-- Debt Recovery table -->
-    <div class="stat-sec" x-data="{
-      open: false,
-      get rows(){
-        if(cfg.debtRecoveryEnabled===false) return [];
-        return positions.filter(p=>p._debtRecovery && p._debtRecoveryTpPrice>0).map(p=>{
-          const tabId='absorption_'+p.id;
-          const tab=closedTrades.find(t=>t.id===tabId);
-          return {
-            sym: p.symbol.replace('USDT',''),
-            drTp: p._debtRecoveryTpPrice||0,
-            absLoss: -_absorbedLoss(p),
-            cuts: _cutsOfKind(tab,'loss').length,
-            mark: p.markPrice||0,
-            dist: (p.markPrice&&p._debtRecoveryTpPrice)?(p.markPrice-p._debtRecoveryTpPrice)/p.markPrice*100:0,
-            isLagg: isLaggard(p)
-          };
-        });
-      }
-    }" x-show="rows.length>0">
-      <div class="stat-ttl" style="cursor:pointer;user-select:none;display:flex;justify-content:space-between;align-items:center" @click="open=!open">
-        <span style="color:var(--ice)">DEBT RECOVERY</span>
-        <span style="font-family:var(--mono);font-size:9px;color:var(--text-lo);font-weight:400;letter-spacing:0">
-          <span x-show="!open" style="color:var(--ice)" x-text="rows.length+' position'+(rows.length===1?'':'s')"></span>
-          <span x-text="open?'▲':'▼'" style="margin-left:6px;font-size:8px"></span>
-        </span>
-      </div>
-      <div x-show="open" style="font-family:var(--mono);font-size:9px;margin-top:6px">
-        <div style="display:grid;grid-template-columns:2fr 3fr 3fr 2fr;gap:2px 6px;padding-bottom:4px;border-bottom:1px solid var(--border);color:var(--text-lo);letter-spacing:.5px">
-          <span>TICKER</span><span>RC TP</span><span>DEBT</span><span>CUTS · DIST</span>
-        </div>
-        <template x-for="r in rows" :key="r.sym">
-          <div style="display:grid;grid-template-columns:2fr 3fr 3fr 2fr;gap:2px 6px;padding:3px 0;border-bottom:1px solid rgba(255,255,255,.04);align-items:center">
-            <span style="color:var(--ice);font-weight:700" x-text="r.sym+(r.isLagg?' ✦':'')"></span>
-            <span :style="r.mark<=r.drTp?'color:var(--profit)':'color:rgba(80,220,220,.7)'" x-text="fmtP(r.drTp)"></span>
-            <span class="loss" x-text="(r.absLoss>=0?'+':'')+r.absLoss.toFixed(3)+' USDT'"></span>
-            <span style="color:var(--text-lo)" x-text="'×'+r.cuts+' · '+r.dist.toFixed(1)+'%'"></span>
+                  x-text="(()=>{void tick;if(r.capped)return 'Bal. Excd';if(!r.nextAt)return r.activeCond?'live':'—';const ms=Math.max(0,r.nextAt-Date.now());const m=Math.floor(ms/60000);const s=Math.floor((ms%60000)/1000);return m+'m '+String(s).padStart(2,'0')+'s'})()"></span>
           </div>
         </template>
       </div>
@@ -1288,11 +1102,7 @@ input[type=text]:focus,input[type=password]:focus{border-color:rgba(255,32,64,.4
           <div class="sv sm warn" x-text="sess.forceClose"></div>
         </div>
       </div>
-      <div class="sg3" style="margin-top:6px" x-show="sess.cascadeClose>0 || positions.length>0 || peakAllocation>0">
-        <div class="stat-box" x-show="sess.cascadeClose>0">
-          <div class="sl">CASCADE</div>
-          <div class="sv sm" style="color:var(--ice)" x-text="sess.cascadeClose"></div>
-        </div>
+      <div class="sg3" style="margin-top:6px" x-show="positions.length>0 || peakAllocation>0">
         <div class="stat-box" x-show="positions.length>0 || peakAllocation>0">
           <div class="sl">PEAK ALLOC</div>
           <div class="sv sm" style="color:var(--ice)" x-text="'$'+peakAllocation.toFixed(2)"></div>
@@ -1305,33 +1115,6 @@ input[type=text]:focus,input[type=password]:focus{border-color:rgba(255,32,64,.4
       <div x-show="bot.startTime" style="font-family:var(--mono);font-size:9px;color:var(--text-lo);margin-top:6px">
         Running: <span style="color:var(--text-mid)" x-text="(()=>{void tick;if(!bot.startTime)return '—';const ms=Date.now()-bot.startTime;const h=Math.floor(ms/3600000);const m=Math.floor((ms%3600000)/60000);return h+'h '+m+'m'})()"></span>
       </div>
-    </div>
-
-    <!-- Laggard status -->
-    <div class="stat-sec" x-show="cfg.laggardCheckEnabled && positions.length>=2">
-      <div class="stat-ttl">LAGGARD</div>
-      <template x-if="positions.length>=2">
-        <div x-data="{get lag(){return psychoLaggardInfo()}}">
-          <div style="font-family:var(--mono);font-size:10px;color:var(--text-hi)" x-text="lag.symbol"></div>
-          <div style="font-family:var(--mono);font-size:9px;color:var(--text-lo);margin-top:3px">
-            <span>buffedEV $<span x-text="lag.buffedEV.toFixed(2)"></span></span>
-            &nbsp;·&nbsp;
-            <span>lost $<span x-text="lag.lostValue.toFixed(2)"></span></span>
-            &nbsp;·&nbsp;
-            <span>uPnL <span :class="lag.upnl>=0?'profit':'red'" x-text="(lag.upnl>=0?'+':'')+lag.upnl.toFixed(2)"></span></span>
-          </div>
-          <div style="font-family:var(--mono);font-size:10px;margin-top:4px">
-            buffedED:
-            <span :class="lag.buffedED<=0?'red':'profit'" x-text="'$'+lag.buffedED.toFixed(2)"></span>
-            <span x-show="lag.buffedED<=0" style="color:var(--accent);margin-left:4px">→ CLOSING</span>
-          </div>
-          <div x-show="lag.edaTpPrice" style="font-family:var(--mono);font-size:10px;margin-top:3px">
-            EDa TP:
-            <span :class="lag.markPrice<=lag.edaTpPrice?'profit':'warn'" x-text="fmtP(lag.edaTpPrice)"></span>
-            <span style="color:var(--text-lo)" x-text="lag.edaTpPrice?' (dist '+(((lag.markPrice-lag.edaTpPrice)/lag.markPrice*100)||0).toFixed(2)+'%)':''"></span>
-          </div>
-        </div>
-      </template>
     </div>
 
     <!-- Open positions quick stats -->
@@ -1570,7 +1353,7 @@ function psycho() { return {
   tradeFilter: '',
   tradeLimit: 40,
   audioState: 'off',
-  cfgOpen: { sizing:false, scan:false, exec:false, risk:false, ctrl:false, danger:false },
+  cfgOpen: { sizing:false, scan:false, exec:false, ctrl:false, danger:false },
 
   cfg: {
     liveMode:         false,
@@ -1582,15 +1365,6 @@ function psycho() { return {
     maxPositions:     50,
     psychoChangePct:      6,
     psychoPerCycle:       12,
-    sacrificeEnabled:     true,
-    sacrificePctBal:      2.5, // Sacrifice runs while collective uPnL ≤ −this % of the Operational Balance Cap
-    lossAbsorptionEnabled: true,
-    lossAbsorptionThresholdMult: 2.5,
-    outlierEnabled:             true,
-    outlierMultiplier:          2.5,
-    outlierDecelerationEnabled: true,
-    sacrificeFloor:       5,
-    cascadePctBal:        0.2, // Cascade runs while collective uPnL ≥ this % of the Operational Balance Cap
     scanMins:             15,
     restPollEnabled:      true,
     restPollBaseSec:      5,
@@ -1616,12 +1390,7 @@ function psycho() { return {
     firstOrderDelay:  false, // DCA Delay sub-feature: hold Add1 until its trigger is blown through, then queue it
     entryTpRoi:       25,
     runtimeHours:     48,
-    laggardCheckEnabled: true,
-    laggardAgeMode:      true,
-    laggardProfitOffset: 50,
-    laggardAbsorptionEnabled: true,
-    cascadeTriggerEnabled: true,
-    cascadeMinRoiPct: 3,
+    dcaDelayMult:     5,    // DCA delay in minutes = filled stage number × this
     amaEnabled: false,
     amaStages: 7,
     damaEnabled: false,
@@ -1629,10 +1398,6 @@ function psycho() { return {
     opBalanceEnabled: true,
     opBalance: 250,
     opBalanceBufferPct: 1,
-    debtRecoveryEnabled: true,
-    laggardPrecedenceEnabled: false, // laggard rules override a Debt Recovery position's RC TP when its ED ≤ 0
-    secondWindEnabled: false,
-    passiveSecondWindEnabled: true,
     keepOldRecords: true,    // trade history: roll up by age instead of by count
     keepRecordDays: 7,       // max age (days) of individual trade records when keepOldRecords is on
     compactPosView: false,
@@ -1643,7 +1408,7 @@ function psycho() { return {
   positions:    [],
   closedTrades: [],
   logs:         [],
-  sess: { trades:0, wins:0, losses:0, pnl:0, forceClose:0, cascadeClose:0 },
+  sess: { trades:0, wins:0, losses:0, pnl:0, forceClose:0 },
   peakAllocation: 0,
   acct: { upnl: 0 },
   damaScore:      1,   // DAMa momentum score — 1 win = +1, 1 loss = -1, floors at 1
@@ -1692,7 +1457,7 @@ function psycho() { return {
         localStorage.setItem(pseudoKey, JSON.stringify({
           positions:     s.positions     || [],
           closedTrades:  s.closedTrades  || [],
-          sess:          Object.assign({ trades:0, wins:0, losses:0, pnl:0, forceClose:0, cascadeClose:0 }, s.sess || {}),
+          sess:          Object.assign({ trades:0, wins:0, losses:0, pnl:0, forceClose:0 }, s.sess || {}),
           _symbolBanlist: s._symbolBanlist || {},
         }));
       }
@@ -1726,7 +1491,7 @@ function psycho() { return {
         const s = JSON.parse(raw);
         if (s.positions)      this.positions      = s.positions;
         if (s.closedTrades)   this.closedTrades   = s.closedTrades;
-        if (s.sess)           { this.sess = s.sess; if (this.sess.cascadeClose == null) this.sess.cascadeClose = 0; }
+        if (s.sess)           this.sess = s.sess;
         if (s.peakAllocation) this.peakAllocation = s.peakAllocation;
         if (s._symbolBanlist) this._symbolBanlist = s._symbolBanlist;
         if (s.damaScore)        this.damaScore        = s.damaScore;
@@ -1743,19 +1508,6 @@ function psycho() { return {
     for (const pos of this.positions) {
       if (!pos.phase)       pos.phase       = 'normal';
       if (!pos._stageCount) pos._stageCount = this.cfg.dcaStages;
-    }
-    this._migrateDebtRecovery();
-  },
-
-  // Carry saved config and open positions over from the old key names.
-  _migrateDebtRecovery() {
-    if ('exhumationEnabled' in this.cfg) {
-      this.cfg.debtRecoveryEnabled = this.cfg.exhumationEnabled;
-      delete this.cfg.exhumationEnabled;
-    }
-    for (const p of this.positions) {
-      if ('_exhumed' in p)            { p._debtRecovery = p._exhumed; delete p._exhumed; }
-      if ('_exhumedEdaTpPrice' in p)  { p._debtRecoveryTpPrice = p._exhumedEdaTpPrice; delete p._exhumedEdaTpPrice; }
     }
   },
 
@@ -1896,7 +1648,7 @@ function psycho() { return {
     this.log(':pwbear: PsychoWinter scan started' + (this.cfg.liveMode ? ' [LIVE]' : ' [PSEUDO]') + '.', 'success');
     this.startKeepalive();
     await this.runScheduledCycle();
-    this.scheduleScan();
+    if (this.bot.running) this.scheduleScan();
   },
 
   async stopBot() {
@@ -1918,7 +1670,7 @@ function psycho() { return {
       this.bot.scanPct = (this.bot.scanCd / (this.cfg.scanMins * 60)) * 100;
       if (this.bot.scanCd <= 0) {
         await this.runScheduledCycle();
-        this.bot.scanCd = this.cfg.scanMins * 60;
+        if (this.bot.running) this.bot.scanCd = this.cfg.scanMins * 60;
       }
     }, 1000);
   },
@@ -1935,11 +1687,6 @@ function psycho() { return {
   async runPsychoScan() {
     if (this.bot.scanning) return;
     this.bot.scanning = true;
-    if (this._isSacrificeActive()) {
-      this.log(`🔥 Scan halted — sacrifice active (collective uPnL $${this._collectiveUpnl().toFixed(2)} ≤ -$${this._sacrificeThreshold().toFixed(2)})`, 'warn');
-      this.bot.scanning = false;
-      return;
-    }
     this.log('⚡ Psycho scan starting...', 'scan');
     let tickers = [];
     try {
@@ -1999,10 +1746,6 @@ function psycho() { return {
     for (const t of pool) {
       if (opened >= take) break;
       if (this.positions.length >= this.cfg.maxPositions) break;
-      if (this._wouldTripSacrifice()) {
-        this.log(`⚡ Scan halted early — sacrifice active (collective uPnL $${this._collectiveUpnl().toFixed(2)} ≤ -$${this._sacrificeThreshold().toFixed(2)})`, 'warn');
-        break;
-      }
       const cachedPrice = parseFloat(t.lastPrice);
       const fr        = parseFloat(t.fundingRate ?? 0) * 100;
       const change24h = parseFloat(t.price24hPcnt ?? 0) * 100;
@@ -2011,6 +1754,8 @@ function psycho() { return {
       // use it as the actual fill price. Fetch fresh, fall back to cached on failure.
       const price = (await this._fetchFreshPrice(t.symbol)) ?? cachedPrice;
       const before = this.positions.length;
+      if (!this.bot.running) break;
+      if (!this._entryFits()) { this.log('🧢 Bal. Excd — no new entries: Operational Balance cap reached', 'warn'); break; }
       await this.openShort({ symbol: t.symbol, price, fundingRate: fr, change24h });
       if (this.positions.length > before) opened++;
       await new Promise(r => setTimeout(r, 300));
@@ -2029,10 +1774,10 @@ function psycho() { return {
 
   async pseudoOpenShort(candidate) {
     if (this.positions.length >= this.cfg.maxPositions) return;
+    if (!this._entryFits()) return;
     const sym   = candidate.symbol;
     const price = candidate.price;
     if (this._symbolBanlist[sym]) { this.log(`${sym}: banned — skipping`, 'warn'); return; }
-    if (this._wouldTripSacrifice()) { this.log(`${sym}: skipped — sacrifice active`, 'warn'); return; }
 
     const instr = await this.getInstrInfo(sym);
     if (!instr) { this.log(`${sym}: no instrument info — skipping`, 'warn'); return; }
@@ -2148,8 +1893,6 @@ function psycho() { return {
       fundingRate:          candidate.fundingRate ?? 0,
       _fundingAccrued:  0,
       _nextFundingTime: 0,
-      _laggardInitialEV:    margin * (tpRoi0 / 100),
-      _laggardLostValue:    0,
       markPrice:            price,
       upnl:                 0,
       _pseudo:              true,
@@ -2178,6 +1921,7 @@ function psycho() { return {
 
   async liveOpenShort(candidate) {
     if (this.positions.length >= this.cfg.maxPositions) return;
+    if (!this._entryFits()) return;
     const sym   = candidate.symbol;
     const price = candidate.price;
     if (this._symbolBanlist[sym]) { this.log(`${sym}: banned — skipping`, 'warn'); return; }
@@ -2187,7 +1931,6 @@ function psycho() { return {
       const _pre = await this.liveApiCall('/v5/position/list', { category:'linear', symbol:sym });
       if ((_pre?.list || []).some(e => parseFloat(e.size) > 0)) { this.log(`${sym}: position already open on exchange — skipping entry`, 'warn'); return; }
     } catch(e) {}
-    if (this._wouldTripSacrifice()) { this.log(`${sym}: skipped — sacrifice active`, 'warn'); return; }
 
     const instr = await this.getInstrInfo(sym);
     if (!instr) { this.log(`${sym}: no instrument info — skipping`, 'warn'); return; }
@@ -2316,8 +2059,6 @@ function psycho() { return {
       orders, _stageCount: this.cfg.dcaStages,
       fundingRate: candidate.fundingRate ?? 0,
       _fundingAccrued:0, _nextFundingTime: 0,
-      _laggardInitialEV: margin * (tpRoi0 / 100),
-      _laggardLostValue: 0,
       markPrice: fillPrice, upnl:0,
       _live: true, slSet:true, slPrice:_initSlPriceLive,
       _slFinalSet: false,
@@ -2548,6 +2289,7 @@ function psycho() { return {
         }
 
         add.filled   = true;
+        pos._dcaCapped = false;
         add.filledAt = now;
         this._recordDcaFill(pos, 'dca', fillPrice, fillQty, fillT || now);
         const addQty = fillQty || 0;
@@ -2562,7 +2304,7 @@ function psycho() { return {
 
         // Recalculate TP
         const instr        = await this.getInstrInfo(pos.symbol);
-        // TP re-aimed from the real post-fill margin: initial-margin target (+ absorbed loss) / margin
+        // TP re-aimed from the real post-fill margin: initial-margin target / margin
         const stageRoi     = await this._retarget(pos, instr, true);
         const newTp        = pos.currentTpPrice;
 
@@ -2588,35 +2330,28 @@ function psycho() { return {
           this.log(`📗→⚠️ ${pos.symbol}: AMa cancelled — DCA${pos.dcaStage} triggered, TP → ${fmtP(newTp)}`, 'warn');
         }
 
-        // Live: Debt Recovery positions use their RC TP price, mirrored via liveReconcileTp
-        // below along with everything else — no separate order management needed.
-
         // Update SL to actual weighted avg after final stage fills
         if (pos.dcaStage >= pos._stageCount && !pos._slFinalSet && instr) {
-          if (this.cfg.secondWindEnabled !== false && this._applySecondWind(pos, mark, instr)) {
-            // Second Wind applied — SL deferred, new stages queued
+          pos.slPrice    = this._projectedSL(pos, instr);
+          pos.slSet      = true;
+          pos._slFinalSet = true;
+          if (pos._live) {
+            const ok = await this.liveSetSL(pos.symbol, pos.slPrice);
+            this.log(ok
+              ? `⚠️ ${pos.symbol}: DCA${pos.dcaStage} — exchange SL @ ${fmtP(pos.slPrice)}`
+              : `${pos.symbol}: exchange SL set failed — local SL @ ${fmtP(pos.slPrice)} still enforced client-side`, ok ? 'warn' : 'error');
           } else {
-            pos.slPrice    = this._projectedSL(pos, instr);
-            pos.slSet      = true;
-            pos._slFinalSet = true;
-            if (pos._live) {
-              const ok = await this.liveSetSL(pos.symbol, pos.slPrice);
-              this.log(ok
-                ? `⚠️ ${pos.symbol}: DCA${pos.dcaStage} — exchange SL @ ${fmtP(pos.slPrice)}`
-                : `${pos.symbol}: exchange SL set failed — local SL @ ${fmtP(pos.slPrice)} still enforced client-side`, ok ? 'warn' : 'error');
-            } else {
-              this.log(`⚠️ ${pos.symbol}: DCA${pos.dcaStage} — SL @ ${fmtP(pos.slPrice)}`, 'warn');
-            }
+            this.log(`⚠️ ${pos.symbol}: DCA${pos.dcaStage} — SL @ ${fmtP(pos.slPrice)}`, 'warn');
           }
         }
         this.log(`📊 ${pos.symbol}: ${add.label} @ ${fmtP(add.price)} | Avg ${fmtP(pos.entryPrice)} | Stage ${pos.dcaStage} | TP → ${fmtP(newTp)} (${stageRoi.toFixed(2)}% ROI)`, 'trade');
         this.persist();
-        // DCA Delay: schedule next stage placement 5 minutes after this fill.
+        // DCA Delay: schedule next stage placement after this fill (stage × Delay Multiplier).
         // Always (re)set the timer here — overrides any stale immediate timer that
         // may have been set by startup recovery while this conditional was live.
         if (pos._dcaDelayQueue && pos._dcaDelayQueue.length > 0) {
           // Anchored to the actual fill time (exchange execTime for live) so any offline time counts
-          pos._nextDcaPlaceAt = Math.min(fillT || now, now) + 5 * 60 * 1000;
+          pos._nextDcaPlaceAt = Math.min(fillT || now, now) + this._dcaDelayMs(pos.dcaStage);
           this.log(`📊 ${pos.symbol}: DCA${pos.dcaStage} filled — next stage queued, placing ${pos._nextDcaPlaceAt > now ? 'in ' + Math.ceil((pos._nextDcaPlaceAt - now) / 60000) + ' min' : 'now'}`, 'info');
         }
       }
@@ -2678,14 +2413,14 @@ function psycho() { return {
           pos._fodWait = false;   // nothing left to wait for (stage moved on or queue changed)
         } else if (mark >= _fodItem.price) {
           pos._fodWait = false;
-          pos._nextDcaPlaceAt = now + 5 * 60 * 1000;
-          this.log(`⏳ ${pos.symbol}: First Order Delay — ${_fodItem.label} trigger ${fmtP(_fodItem.price)} blown @ ${fmtP(mark)}, placing in 5 min`, 'info');
+          pos._nextDcaPlaceAt = now + this._dcaDelayMs(1);
+          this.log(`⏳ ${pos.symbol}: First Order Delay — ${_fodItem.label} trigger ${fmtP(_fodItem.price)} blown @ ${fmtP(mark)}, placing in ${this._dcaDelayMs(1) / 60000} min`, 'info');
           this.persist();
         }
       }
 
       // ── DCA Delay queue processor ──
-      // After 5-min delay: apply reactionary compression (skip underwater stages, shift
+      // After the DCA delay: apply reactionary compression (skip underwater stages, shift
       // remaining labels down to stay sequential), then place the next valid stage.
       if (pos._nextDcaPlaceAt && now >= pos._nextDcaPlaceAt && pos._dcaDelayQueue && pos._dcaDelayQueue.length > 0) {
         // A conditional is already live — clear stale timer, nothing to schedule yet
@@ -2722,6 +2457,7 @@ function psycho() { return {
           const _origStg = _ddNext.originalStage ?? parseInt(_ddNext.label.replace('Add', ''));
           if (!pos._dcaMissedStages.includes(_origStg)) pos._dcaMissedStages.push(_origStg);
           _ddNext.blownCount = (_ddNext.blownCount || 0) + 1;
+          pos._dcaCapped = false;
           if (_ddInstr) {
             for (const _r of pos._dcaDelayQueue) {
               _r.price = this.snapPrice(_r.price * 1.03, _ddInstr);
@@ -2733,8 +2469,8 @@ function psycho() { return {
             }
             pos.slPrice = this._projectedSL(pos, _ddInstr); pos.slSet = true;
           }
-          pos._nextDcaPlaceAt = now + _ddNext.blownCount * 5 * 60 * 1000;
-          this.log(`⏭️ ${pos.symbol}: DCA Delay — ${_ddNext.label} blown @ ${fmtP(mark)} (×${_ddNext.blownCount}), bumped → ${fmtP(_ddNext.price)}, retry in ${_ddNext.blownCount * 5}min`, 'warn');
+          pos._nextDcaPlaceAt = now + _ddNext.blownCount * this._dcaDelayMs(1);
+          this.log(`⏭️ ${pos.symbol}: DCA Delay — ${_ddNext.label} blown @ ${fmtP(mark)} (×${_ddNext.blownCount}), bumped → ${fmtP(_ddNext.price)}, retry in ${_ddNext.blownCount * this._dcaDelayMs(1) / 60000}min`, 'warn');
         } else {
           // Price valid — apply operational balance clamp, then place conditional
           // and remove from missed list (unless the clamp capped it to zero, in
@@ -2806,37 +2542,22 @@ function psycho() { return {
         continue;
       }
 
-      // EDa TP hit check (pseudo laggard only — live uses the standing limit order)
-      if (!pos._live && !this.cfg.laggardAbsorptionEnabled && pos._edaTpPrice && this.isLaggard(pos) && mark <= pos._edaTpPrice && this.positions.find(x => x.id === pos.id)) {
-        this.log(`🎯 ${pos.symbol}: EDa TP hit @ ${fmtP(mark)} — closing laggard`, 'success');
-        await this.closePosition(pos, 'laggard', pos._edaTpPrice);
-        continue;
-      }
-
-      // Debt Recovery TP hit check — regular TP suspended for this position (pseudo
-      // only — live is governed by the exchange-native TP via liveReconcileTp)
-      if (!pos._live && this.cfg.debtRecoveryEnabled !== false && pos._debtRecovery && pos._debtRecoveryTpPrice > 0 && !this._rcLockLifted(pos) && mark <= pos._debtRecoveryTpPrice && this.positions.find(x => x.id === pos.id)) {
-        this.log(`🩹 ${pos.symbol.replace('USDT','')}: RC TP hit @ ${fmtP(mark)} — closing`, 'success');
-        await this.closePosition(pos, 'tp', pos._debtRecoveryTpPrice);
-        continue;
-      }
-
       // TP hit check (pseudo only — live is governed by the exchange-native TP via
-      // liveReconcileTp; skip AMa positions unless stage 7 TP has been set; skip Debt Recovery)
+      // liveReconcileTp; skip AMa positions unless stage 7 TP has been set)
       const _isAmaFullRun = pos._amaActive && !pos._amaCancelled && (pos._amaStage || 0) >= (pos._amaOrders?.length || 7);
-      if (!pos._live && pos.currentTpPrice > 0 && !(this.cfg.debtRecoveryEnabled !== false && pos._debtRecovery && pos._debtRecoveryTpPrice > 0 && !this._rcLockLifted(pos)) && !(this.cfg.laggardCheckEnabled && !this.cfg.laggardAbsorptionEnabled && pos._edaTpPrice > 0 && this.isLaggard(pos)) && (!(pos._amaActive && !pos._amaCancelled) || _isAmaFullRun) && mark <= pos.currentTpPrice && this.positions.find(x => x.id === pos.id)) {
+      if (!pos._live && pos.currentTpPrice > 0 && (!(pos._amaActive && !pos._amaCancelled) || _isAmaFullRun) && mark <= pos.currentTpPrice && this.positions.find(x => x.id === pos.id)) {
         this.log(`${_isAmaFullRun ? '💚' : '✅'} ${pos.symbol}: ${_isAmaFullRun ? 'AMa TP' : 'TP'} hit @ ${fmtP(mark)} — closing`, 'success');
         await this.closePosition(pos, _isAmaFullRun ? 'AMa' : 'tp', pos.currentTpPrice);
         continue;
       }
 
-      // Whiplash check — pseudo only, arms when within proximity% of active TP (regular or EDa)
+      // Whiplash check — pseudo only, arms when within proximity% of active TP
       const _activeTp = this._activeTpForPos(pos);
       if (!pos._live && _activeTp.price > 0 && !(pos._amaActive && !pos._amaCancelled) && !this._whiplashScheduled[pos.id]) {
         const total = pos.entryPrice - _activeTp.price;
         const remaining = mark - _activeTp.price;
         if (total > 0 && remaining / total * 100 <= this.cfg.whiplashProximityPct) {
-          this._scheduleWhiplashCheck(pos, _activeTp.price, _activeTp.kind);
+          this._scheduleWhiplashCheck(pos, _activeTp.price);
         }
       }
     }
@@ -2851,46 +2572,14 @@ function psycho() { return {
     // Post-outage live sweep done once a full pass ran without an exchange-call failure
     if (this._netSweepPending && !this._ladderCheckFailed) this._netSweepPending = false;
 
-    // Laggard check + EDa TP maintenance
-    if (this.cfg.laggardCheckEnabled && this.positions.length >= 2) {
-      await this._refreshLaggardEdaTp();
-      await this.runLaggardCheck();
-      await this._refreshLaggardEdaTp();
-    }
-
-    // Cascade (collective uPnL deeply positive — mirror of Sacrifice)
-    if (this.cfg.cascadeTriggerEnabled && this.positions.length >= 2) {
-      await this.runCascadeTrigger();
-    }
-
-    // Loss absorption
-    if (this.cfg.lossAbsorptionEnabled && this.positions.length > 0) {
-      await this.runLossAbsorption();
-    }
-
-    // Outlier deceleration
-    if (this.cfg.outlierDecelerationEnabled !== false && this.positions.length > 1) {
-      await this.runOutlierDeceleration();
-    }
-
-    // Debt Recovery TP refresh
-    if (this.cfg.debtRecoveryEnabled !== false && this.positions.length > 0) {
-      await this.runDebtRecoveryCheck();
-    }
-
-    // Second Wind — legacy scan for positions at final stage with reduced margin
-    if (this.cfg.secondWindEnabled !== false && this.positions.length > 0) {
-      await this.runSecondWindCheck();
-    }
-
-    // Sacrifice (collective uPnL deeply negative)
-    if (this.cfg.sacrificeEnabled && this.positions.length > 0) {
-      await this.runSacrificeCheck();
+    // Operational Balance breach — judged on fresh prices only
+    if (this.cfg.opBalanceEnabled && this.cfg.opBalance > 0 && this.positions.length && this.positions.every(p => _isFresh(p.symbol))) {
+      const _alloc = this._capUsed();
+      if (_alloc > this.cfg.opBalance) { await this._balanceBail(_alloc); return; }
     }
 
     // Native TP mirror — single governing price (see _activeTpForPos) reconciled
-    // once per tick after every subsystem above (DCA, AMa, laggard, Debt Recovery,
-    // second wind) has had a chance to update it this cycle.
+    // once per tick after the DCA and AMa subsystems above have had a chance to update it this cycle.
     for (const pos of this.positions) {
       if (pos._live) await this.liveReconcileTp(pos);
     }
@@ -2967,8 +2656,7 @@ function psycho() { return {
     this.sess.trades++;
     this.sess.pnl = parseFloat((this.sess.pnl + totalPnl).toFixed(6));
     if (isWin) this.sess.wins++; else this.sess.losses++;
-    if (reason === 'force' || reason === 'sl' || reason === 'laggard') this.sess.forceClose++;
-    if (reason === 'cascade') this.sess.cascadeClose++;
+    if (reason === 'force' || reason === 'sl') this.sess.forceClose++;
     this._damaOnClose(isWin);
 
     const _closedAt = Date.now();
@@ -2997,7 +2685,6 @@ function psycho() { return {
 
     this.positions = this.positions.filter(x => x.id !== pos.id);
     this._cancelWhiplash(pos.id);
-    this._notifyLaggardClose(pos, pnlPct, tradeFee);
 
     if (reason === 'force') {
       this._addForceRollup({ symbol: pos.symbol, exitPrice, pnlPct, totalPnl, dcaStage: pos.dcaStage, margin: pos.margin, duration, isWin, id: pos.id });
@@ -3074,8 +2761,7 @@ function psycho() { return {
     this.sess.trades++;
     this.sess.pnl = parseFloat((this.sess.pnl + totalPnl).toFixed(6));
     if (isWin) this.sess.wins++; else this.sess.losses++;
-    if (reason === 'force' || reason === 'sl' || reason === 'laggard') this.sess.forceClose++;
-    if (reason === 'cascade') this.sess.cascadeClose++;
+    if (reason === 'force' || reason === 'sl') this.sess.forceClose++;
     this._damaOnClose(isWin);
 
     const _closedAt = Date.now();
@@ -3096,7 +2782,6 @@ function psycho() { return {
 
     this.positions = this.positions.filter(x => x.id !== pos.id);
     this._cancelWhiplash(pos.id);
-    this._notifyLaggardClose(pos, pnlPct);
 
     if (reason === 'force') {
       this._addForceRollup({ symbol: pos.symbol, exitPrice, pnlPct, totalPnl, dcaStage: pos.dcaStage, margin: pos.margin, duration, isWin, id: pos.id });
@@ -3108,164 +2793,17 @@ function psycho() { return {
     this.persist();
   },
 
-  // ── Laggard ──
-  _pickLaggard() {
-    if (!this.cfg.laggardAgeMode) {
-      return this.positions.reduce((o, p) => {
-        if (p.dcaStage > o.dcaStage) return p;
-        if (p.dcaStage === o.dcaStage && p.openedAt < o.openedAt) return p;
-        return o;
-      }, this.positions[0]);
-    }
-    return this.positions.reduce((o, p) => p.openedAt < o.openedAt ? p : o, this.positions[0]);
-  },
-
-  async runLaggardCheck() {
-    if (!this.cfg.laggardCheckEnabled) return;
-    if (this.positions.length < 2) return;
-
-    const laggard = this._pickLaggard();
-    if (!laggard) return;
-
-    // Laggard in Debt Recovery is locked — its own RC TP governs exit, not laggard rules
-    // With Laggard Precedence on, a negative ED lifts the lock and laggard rules apply
-    if (this.cfg.debtRecoveryEnabled !== false && laggard._debtRecovery && laggard._debtRecoveryTpPrice > 0) {
-      if (!(this.cfg.laggardPrecedenceEnabled && this._laggardEd(laggard) <= 0)) return;
-    }
-
-    if (laggard._laggardClosingAt && Date.now() - laggard._laggardClosingAt < 30000) return;
-
-    const uPnl           = laggard.upnl ?? 0;
-    const ev             = laggard._laggardInitialEV || 0;
-    const lostValue      = laggard._laggardLostValue || 0;
-    const profitOffsetPct= Math.max(-99, this.cfg.laggardProfitOffset ?? 50);
-    const buffMultiplier = 1 + profitOffsetPct / 100;
-    const buffedEV       = ev * buffMultiplier;
-    const buffedED       = buffedEV - lostValue - uPnl;
-
-    if (buffedED <= 0) {
-      const isSelf = _closingIds.has(laggard.id);
-      if (!isSelf && this.positions.find(x => x.id === laggard.id)) {
-        if (this.cfg.laggardAbsorptionEnabled && uPnl < 0) {
-          // Laggard is in loss with ED ≤ 0 — absorb every 5 min instead of force-closing.
-          const now = Date.now();
-          if (now - (laggard._laggardAbsLastAt || 0) < 5 * 60 * 1000) return;
-          laggard._laggardAbsLastAt = now;
-          const sym      = laggard.symbol.replace('USDT', '');
-          const mark     = laggard.markPrice || laggard.entryPrice;
-          if (laggard.totalSize <= 0) return;
-          const fraction = 0.05;
-          // Unlike regular absorption, laggard absorption has no floor — it will drain the
-          // position to zero over successive cuts, eventually closing it entirely.
-          const cutQty   = Math.min(Math.max(laggard.totalSize * fraction, this.cfg.minNotional / mark), laggard.totalSize);
-          if (cutQty <= 0) return;
-
-          // fillPrice/filledQty default to the pre-order local estimate (pseudo mode,
-          // or a live fill-confirmation miss) and are overwritten below with the
-          // exchange-confirmed values once the order response comes back — the same
-          // pattern DCA/AMa and deceleration use to avoid mutating local state off a
-          // stale pre-order estimate.
-          let fillPrice = mark, filledQty = cutQty;
-          if (laggard._live) {
-            try {
-              const instr = await this.getInstrInfo(laggard.symbol);
-              const qty   = this.snapQty(cutQty, instr);
-              if (instr && qty < instr.minQty) {
-                this.log(`✂️ ${sym}: laggard absorption skipped — cut below exchange minimum`, 'info');
-                return;
-              }
-              const _res = await this.livePlaceOrder({ symbol: laggard.symbol, side: 'Buy', orderType: 'Market', qty: qty.toString(), timeInForce: 'IOC', reduceOnly: true });
-              const _confirmedPrice = parseFloat(_res.avgPrice);
-              const _confirmedQty   = parseFloat(_res.qty);
-              fillPrice  = (_confirmedPrice > 0) ? _confirmedPrice : mark;
-              filledQty  = (_confirmedQty   > 0) ? _confirmedQty   : qty;
-            } catch(e) {
-              this.log(`${sym}: laggard absorption cut failed — ${e.message}`, 'error');
-              return;
-            }
-          }
-
-          const cutFraction = Math.min(1, filledQty / laggard.totalSize);
-          const cutMgn   = laggard.margin * cutFraction;
-          const cutPnl   = (laggard.entryPrice - fillPrice) / laggard.entryPrice * laggard.leverage * cutMgn;
-          const cutRoi   = (laggard.entryPrice - fillPrice) / laggard.entryPrice * laggard.leverage * 100;
-          const cutFee   = this._estTradeFee(laggard, fillPrice, filledQty); // paper only; cut size alone
-          laggard.totalSize = Math.max(0, laggard.totalSize - filledQty);
-          laggard.margin   *= (1 - cutFraction);
-          if (laggard.notional)          laggard.notional          *= (1 - cutFraction);
-          if (laggard._laggardInitialEV) laggard._laggardInitialEV *= (1 - cutFraction);
-          this.sess.pnl = parseFloat((this.sess.pnl + cutPnl - cutFee).toFixed(6));
-          // Propagate absorbed loss to all OTHER positions — not the laggard itself,
-          // so the laggard's own ED is not hardened by its own absorption cuts.
-          for (const p of this.positions) {
-            if (p.id !== laggard.id) p._laggardLostValue = (p._laggardLostValue || 0) + cutPnl - cutFee;
-          }
-          this._refreshLaggardEdaTp();
-          // Record cut in absorption tab for the closed-trades UI
-          const tabId = 'absorption_' + laggard.id;
-          let tab = this.closedTrades.find(t => t.id === tabId);
-          if (!tab) {
-            tab = { id: tabId, posId: laggard.id, reason: 'absorption', symbol: laggard.symbol, openedAt: laggard.openedAt, entryPrice: laggard.entryPrice, origEntryPrice: laggard._origEntryPrice ?? laggard.entryPrice, dcaStage: laggard.dcaStage, cuts: [], totalPnl: 0, finalClose: null, isOpen: true, firstCutAt: now };
-            this.closedTrades.push(tab);
-          }
-          tab.cuts.push({ pnl: cutPnl, roi: cutRoi, mark: fillPrice, cutAt: now, kind: 'laggard', fee: cutFee });
-          tab.totalPnl  = parseFloat((tab.totalPnl + cutPnl - cutFee).toFixed(6));
-          tab.entryPrice = laggard.entryPrice;
-          tab.dcaStage  = laggard.dcaStage;
-          tab.lastCutAt = now;
-          if (laggard.totalSize > 0) await this._retarget(laggard, null);
-          this.log(`✂️ ${sym}: laggard absorption — ED $${buffedED.toFixed(2)} ≤ 0, 5% cut @ ${fmtP(fillPrice)} | ${cutPnl >= 0 ? '+' : ''}${cutPnl.toFixed(3)} USDT (${cutRoi.toFixed(1)}%) | margin $${laggard.margin.toFixed(2)}`, 'warn');
-          if (laggard.totalSize <= 0) {
-            // Final drain — live order already closed the exchange position above.
-            // Finalise the bot record without placing a second order.
-            tab.finalClose = { dcaFills: this._dcaFillList(laggard), reason: 'absorption', exitPrice: fillPrice, entryPrice: laggard.entryPrice, origEntryPrice: laggard._origEntryPrice ?? laggard.entryPrice, pnl: cutPnl, pnlPct: cutRoi, fundingFee: laggard._fundingAccrued ?? 0, closedAt: now };
-            tab.isOpen     = false;
-            tab.closedAt   = now;
-            tab.duration   = now - (laggard.openedAt || now);
-            this._bumpAbsTab(tab);
-            this.positions = this.positions.filter(p => p.id !== laggard.id);
-            this._cancelWhiplash(laggard.id);
-            this._notifyLaggardClose(laggard, cutRoi);
-            this.log(`✂️ ${sym}: laggard absorption complete — drained to zero`, 'warn');
-            this.persist();
-            return;
-          }
-          this.persist();
-        } else {
-          // Absorption disabled or laggard is profitable: ED <= 0 means the laggard has reached its EDa TP level
-          // (the price where ED = 0, built from the profit/loss it has sat through — it can sit at or below
-          // break-even). Exit on that EDa TP rather than a blind force-close, and re-check ED after the grace
-          // delay so a laggard that has slipped back above its EDa TP keeps running on the updated TP.
-          laggard._laggardClosingAt = Date.now();
-          await this._refreshLaggardEdaTp(true);
-          this.log(`🎯 ${laggard.symbol}: Laggard ED $${buffedED.toFixed(2)} ≤ 0 — EDa TP reached${laggard._edaTpPrice > 0 ? ' (' + fmtP(laggard._edaTpPrice) + ')' : ''} (buffedEV $${buffedEV.toFixed(2)}, lost $${lostValue.toFixed(2)}, uPnL ${uPnl>=0?'+':''}$${uPnl.toFixed(2)})`, 'warn');
-          await new Promise(r => setTimeout(r, 5000));
-          if (!this.positions.find(x => x.id === laggard.id)) return;
-          await this._refreshLaggardEdaTp(true);
-          if (this._laggardEd(laggard) > 0) {
-            laggard._laggardClosingAt = 0;
-            this.log(`🎯 ${laggard.symbol}: Laggard ED back above 0 — holding on updated EDa TP${laggard._edaTpPrice > 0 ? ' ' + fmtP(laggard._edaTpPrice) : ''}`, 'info');
-            return;
-          }
-          const _edaFill = (!laggard._live && laggard._edaTpPrice > 0) ? laggard._edaTpPrice : null;
-          await this.closePosition(laggard, 'laggard', _edaFill);
-        }
-      }
-    }
-  },
-
   // ── Whiplash check (pseudo only) ──
   // Schedules a 1-min K-line audit 5 min after a position comes within
   // whiplashProximityPct% of its TP. Catches TPs missed due to poll latency.
-  _scheduleWhiplashCheck(pos, tpRef = null, tpKind = 'tp') {
+  _scheduleWhiplashCheck(pos, tpRef = null) {
     if (this._whiplashScheduled[pos.id]) return;
     const _snapTp = tpRef ?? this._activeTpForPos(pos).price; // snapshot at schedule time — must match at fire time
-    const _snapKind = tpKind === 'eda' ? 'EDa TP' : 'TP';
-    this.log(`🎯 ${pos.symbol}: within ${this.cfg.whiplashProximityPct}% of ${_snapKind} — K-line audit in 5 min`, 'info');
+    this.log(`🎯 ${pos.symbol}: within ${this.cfg.whiplashProximityPct}% of TP — K-line audit in 5 min`, 'info');
     this._whiplashScheduled[pos.id] = setTimeout(async () => {
       delete this._whiplashScheduled[pos.id];
       if (!this.positions.find(p => p.id === pos.id)) return;
-      // If active TP changed since scheduling (e.g. DCA fill or EDa recompute), abort — watcher owns the new TP.
+      // If active TP changed since scheduling (e.g. a DCA fill), abort — watcher owns the new TP.
       const _liveTp = this._activeTpForPos(pos).price;
       if (_liveTp !== _snapTp) return;
       try {
@@ -3275,7 +2813,7 @@ function psycho() { return {
         const candles = d?.result?.list || [];
         const hit = candles.some(c => parseFloat(c[3]) <= _snapTp); // index 3 = low
         if (hit) {
-          this.log(`🎯 ${pos.symbol}: K-line audit — ${_snapKind} ${fmtP(_snapTp)} was touched, closing`, 'success');
+          this.log(`🎯 ${pos.symbol}: K-line audit — TP ${fmtP(_snapTp)} was touched, closing`, 'success');
           await this.pseudoClosePosition(pos, 'tp', _snapTp);
         }
       } catch(e) {
@@ -3289,78 +2827,6 @@ function psycho() { return {
       clearTimeout(this._whiplashScheduled[posId]);
       delete this._whiplashScheduled[posId];
     }
-  },
-
-  _notifyLaggardClose(closingPos, closingRoiPct, feeUsd = 0) {
-    if (!this.cfg.laggardCheckEnabled) return;
-    const closingPnl = (closingRoiPct / 100) * closingPos.margin - feeUsd; // net of the estimated close fee (paper)
-    for (const pos of this.positions) {
-      pos._laggardLostValue = (pos._laggardLostValue || 0) + closingPnl;
-    }
-    this._refreshLaggardEdaTp();
-  },
-
-  _computeEdaTp(pos) {
-    const ev       = pos._laggardInitialEV || 0;
-    const lost     = pos._laggardLostValue || 0;
-    const buffMult = 1 + Math.max(-99, this.cfg.laggardProfitOffset ?? 50) / 100;
-    const needed   = ev * buffMult - lost; // uPnL needed for buffedED=0
-    // Short: uPnL = (entry - mark) / entry * lev * margin = needed → mark = entry - needed * entry / (lev * margin)
-    return Math.max(0, pos.entryPrice - needed * pos.entryPrice / (pos.leverage * pos.margin));
-  },
-
-  // Buffed ED of a position (what the laggard still has to earn); <= 0 means its EDa TP level has been reached.
-  _laggardEd(pos) {
-    const pb = 1 + Math.max(-99, this.cfg.laggardProfitOffset ?? 50) / 100;
-    return (pos._laggardInitialEV || 0) * pb - (pos._laggardLostValue || 0) - (pos.upnl ?? 0);
-  },
-
-  // Laggard Precedence: a Debt Recovery laggard whose ED has gone <= 0 has its RC lock lifted. Its RC TP is
-  // then ignored everywhere (display, hit check, exchange TP) and the laggard's own EDa TP governs the exit.
-  _rcLockLifted(pos) {
-    return !!(this.cfg.laggardPrecedenceEnabled && this.cfg.laggardCheckEnabled && this.cfg.debtRecoveryEnabled !== false
-      && pos._debtRecovery && (pos._debtRecoveryTpPrice || 0) > 0 && this.positions.length >= 2
-      && this.isLaggard(pos) && this._laggardEd(pos) <= 0);
-  },
-
-  _computeDebtRecoveryTp(pos, absLoss) {
-    const ev       = pos._laggardInitialEV || 0;
-    const buffMult = 1 + Math.max(-99, this.cfg.laggardProfitOffset ?? 50) / 100;
-    const needed   = ev * buffMult + Math.abs(absLoss); // buffedEV + absorbed loss to recover
-    return Math.max(0, pos.entryPrice - needed * pos.entryPrice / (pos.leverage * pos.margin));
-  },
-
-  async _refreshLaggardEdaTp(forExit = false) {
-    if (!this.cfg.laggardCheckEnabled || this.positions.length < 2) return;
-    const laggard = this._pickLaggard();
-    if (!laggard) return;
-
-    // Laggard in Debt Recovery: clear standard EDa TP — Debt Recovery governs the price instead,
-    // and liveReconcileTp mirrors whichever is active via _activeTpForPos.
-    if (this.cfg.debtRecoveryEnabled !== false && laggard._debtRecovery && laggard._debtRecoveryTpPrice > 0 && !this._rcLockLifted(laggard)) {
-      laggard._edaTpPrice = 0;
-      return;
-    }
-
-    // Laggard absorption owns the exit — EDa TP not used.
-    if (this.cfg.laggardAbsorptionEnabled && !forExit) {
-      laggard._edaTpPrice = 0;
-      return;
-    }
-
-    const raw   = this._computeEdaTp(laggard);
-    const instr = await this.getInstrInfo(laggard.symbol).catch(() => null);
-    const snapped = raw > 0 ? (instr ? this.snapPrice(raw, instr) : parseFloat(raw.toFixed(8))) : 0;
-    if (laggard._edaTpPrice !== snapped) {
-      laggard._edaTpPrice = snapped;
-      if (snapped > 0) this.log(`🎯 ${laggard.symbol}: EDa TP → ${fmtP(snapped)}`, 'info');
-    }
-  },
-
-  // ── UI helpers ──
-  isLaggard(pos) {
-    if (!this.cfg.laggardCheckEnabled || this.positions.length < 2) return false;
-    return this._pickLaggard().id === pos.id;
   },
 
   // One Bybit kline request. Returns candles ({t,o,h,l,c,ms}) or null on failure.
@@ -3497,25 +2963,20 @@ function psycho() { return {
                     pos.margin     = (pos.entryPrice * pos.totalSize) / pos.leverage;
                     pos.dcaStage   = pos.orders.filter(o => o.type === 'cond' && o.filled).length;
                   }
-                  const stageRoi = this._tpRoiFor(this._initMarginOf(pos), pos.margin, pos.leverage, this._absorbedLoss(pos));
+                  const stageRoi = this._tpRoiFor(this._initMarginOf(pos), pos.margin, pos.leverage);
                   const rawTp    = pos.entryPrice * (1 - (stageRoi / 100) / pos.leverage);
                   pos.currentTpPrice = instr ? this.snapPrice(rawTp, instr) : parseFloat(rawTp.toFixed(8));
                   pos.tpPct = stageRoi;
-                  pos._laggardInitialEV = Math.max(0, pos.margin * (stageRoi / 100) - this._absorbedLoss(pos));
                   if (pos.dcaStage >= (pos._stageCount || this.cfg.dcaStages) && !pos._slFinalSet && instr) {
-                    if (this.cfg.secondWindEnabled !== false && this._applySecondWind(pos, c.c, instr)) {
-                      // Second Wind applied — SL deferred, new stages queued
-                    } else {
-                      pos.slPrice    = this._projectedSL(pos, instr);
-                      pos.slSet      = true;
-                      pos._slFinalSet = true;
-                    }
+                    pos.slPrice    = this._projectedSL(pos, instr);
+                    pos.slSet      = true;
+                    pos._slFinalSet = true;
                   }
                   _gbStats.dcaFills++;
                   // DCA Delay spacing runs from the real fill time (c.t), not from reconnect —
                   // time lost to the outage counts toward the 5 min. Only the placed stage fills in a
                   // replay; later queued stages are not simulated.
-                  if (pos._dcaDelayQueue && pos._dcaDelayQueue.length > 0) pos._nextDcaPlaceAt = c.t + 5 * 60 * 1000;
+                  if (pos._dcaDelayQueue && pos._dcaDelayQueue.length > 0) pos._nextDcaPlaceAt = c.t + this._dcaDelayMs(pos.dcaStage);
                 }
               }
               // Runtime force close
@@ -3564,7 +3025,6 @@ function psycho() { return {
                 }
                 this._compactClosedTrades();
               }
-              this._notifyLaggardClose(pos, pnlPct, tradeFee);
               this.positions = this.positions.filter(x => x.id !== pos.id);
               _closingIds.delete(pos.id);
               _gbStats.closed.push({ sym: pos.symbol.replace('USDT',''), totalPnl, pnlPct, reason: closeReason, isWin });
@@ -3602,388 +3062,6 @@ function psycho() { return {
     return _auditPromise;
   },
 
-  // Mirror of Sacrifice: while collective uPnL is at or above cascadePctBal % of the
-  // Operational Balance Cap, bank ONE winner per cycle (best uPnL first) until the book's
-  // uPnL falls back inside the threshold. The laggard and positions in Debt Recovery are never banked.
-  // The refill scan is throttled to once per 5 min so a run of one-by-one closes can't spam scans.
-  async runCascadeTrigger() {
-    if (!this.cfg.cascadeTriggerEnabled) return;
-    if (this.positions.length < 2) return;
-    const threshold = this._cascadeThreshold();
-    if (!(threshold > 0)) return;
-    const cuPnL = this._collectiveUpnl();
-    if (cuPnL < threshold) return;
-
-    const laggardId = this.cfg.laggardCheckEnabled ? this._pickLaggard()?.id : null;
-    const target = [...this.positions]
-      .filter(p => !_closingIds.has(p.id) && p.id !== laggardId && (p.upnl || 0) > 0 && p.margin > 0 && (p.upnl / p.margin) * 100 >= this.cfg.cascadeMinRoiPct && !(this.cfg.debtRecoveryEnabled !== false && p._debtRecovery && p._debtRecoveryTpPrice > 0))
-      .sort((a, b) => (b.upnl || 0) - (a.upnl || 0))[0];
-    if (!target) return;
-
-    this.log(`🌊 Cascade — collective uPnL $${cuPnL.toFixed(2)} ≥ $${threshold.toFixed(2)} (${this.cfg.cascadePctBal ?? 2.5}% of $${this.cfg.opBalance}) — banking ${target.symbol.replace('USDT','')} ($${(target.upnl||0).toFixed(2)})`, 'warn');
-    await this.closePosition(target, 'cascade', target.markPrice);
-
-    const now = Date.now();
-    if (this.bot.running && now - (this._lastCascadeScanAt || 0) >= 5 * 60 * 1000) {
-      this._lastCascadeScanAt = now;
-      this.log('⚡ Cascade — triggering immediate scan', 'scan');
-      try { await this.runPsychoScan(); } catch(e) { this.log('Post-cascade scan error: '+e.message, 'error'); }
-    }
-  },
-
-  // ── Loss Absorption ──
-  async runLossAbsorption() {
-    const now            = Date.now();
-    const threshold      = -(this.cfg.lossAbsorptionThresholdMult ?? 2.5) * (this.cfg.minNotional / this.cfg.leverage);
-    const fraction       = 0.05;
-    const baseMargin     = this.cfg.minNotional / this.cfg.leverage;
-    const baseNotional   = this.cfg.minNotional;
-    const outlierOn  = this.cfg.outlierEnabled !== false;
-    const outlierMul = this.cfg.outlierMultiplier || 2.5;
-
-    const _absLog = [];      // collects per-action data for end-of-loop batch rollup
-
-    for (const pos of [...this.positions]) {
-      if ((pos.upnl || 0) >= threshold) { pos._absorptionCount = 0; pos._absorptionDeferred = false; continue; }
-      if (_closingIds.has(pos.id)) continue;
-      if ((pos.dcaStage || 0) >= (pos._stageCount || this.cfg.dcaStages)) continue;
-
-      // Outlier check — position's margin or absolute loss exceeds the multiplier × avg of all others
-      let isOutlier = false;
-      if (outlierOn && this.positions.length > 1) {
-        const others   = this.positions.filter(p => p.id !== pos.id);
-        const avgMgn   = others.reduce((s, p) => s + (p.margin || 0), 0) / others.length;
-        const avgLoss  = others.reduce((s, p) => s + Math.abs(Math.min(0, p.upnl || 0)), 0) / others.length;
-        if (avgMgn  > 0 && (pos.margin || 0) >= outlierMul * avgMgn)                      isOutlier = true;
-        if (avgLoss > 0 && Math.abs(Math.min(0, pos.upnl || 0)) >= outlierMul * avgLoss)  isOutlier = true;
-      }
-
-      // Absorption interval — stage-aware when passiveSecondWindEnabled, legacy halving otherwise.
-      // After second wind, DCA stage is measured relative to the stage at activation.
-      const _baseAbsorpMs = 5 * 60 * 1000;
-      let _absorpDelay;
-      if (this.cfg.passiveSecondWindEnabled !== false) {
-        const _absStageAbs = pos.dcaStage || 0;
-        const _absStageRel = (pos._secondWindApplied && pos._secondWindBaseStage != null)
-          ? Math.max(0, _absStageAbs - pos._secondWindBaseStage)
-          : _absStageAbs;
-        if      (_absStageRel >= 3) _absorpDelay = 30 * 1000;
-        else if (_absStageRel >= 2) _absorpDelay = Math.max(30 * 1000, Math.round(_baseAbsorpMs / 3));
-        else if (_absStageRel >= 1) _absorpDelay = Math.max(30 * 1000, Math.round(_baseAbsorpMs * 2 / 3));
-        else                        _absorpDelay = _baseAbsorpMs;
-        if (isOutlier || pos._absorptionDeferred) _absorpDelay = 30 * 1000;
-      } else {
-        _absorpDelay = (isOutlier || pos._absorptionDeferred)
-          ? 30 * 1000
-          : Math.max(30 * 1000, Math.round(_baseAbsorpMs / Math.pow(2, pos._absorptionCount || 0)));
-      }
-      if (now - (pos._lastAbsorptionAt || 0) < _absorpDelay) continue;
-      if (pos._nextDcaPlaceAt && pos._nextDcaPlaceAt > now) continue;
-      const mark = pos.markPrice || pos.entryPrice;
-      if (pos.margin <= baseMargin) {
-        this.log(`✂️ ${pos.symbol.replace('USDT','')}: absorption — at minimum notional, closing outright`, 'warn');
-        await this.closePosition(pos, 'absorption');
-        continue;
-      }
-      // Floor each cut at entry notional so absorption continues even on a much-reduced position
-      const entryNotionalQty = this.cfg.minNotional / mark;
-      const cutQty  = Math.max(pos.totalSize * fraction, entryNotionalQty);
-      if (cutQty >= pos.totalSize || cutQty <= 0) continue;
-      const cutFraction = cutQty / pos.totalSize;
-      const cutMgn  = pos.margin * cutFraction;
-      const cutPnl  = (pos.entryPrice - mark) / pos.entryPrice * pos.leverage * cutMgn;
-      const cutRoi  = (pos.entryPrice - mark) / pos.entryPrice * pos.leverage * 100;
-
-      // Digestibility check — if this single cut would crystallise more than 2.5× base notional
-      // in loss, defer and retry at minimum cooldown once conditions improve
-      if (Math.abs(cutPnl) > 2.5 * baseNotional) {
-        pos._absorptionDeferred = true;
-        pos._lastAbsorptionAt   = now;
-        const sym = pos.symbol.replace('USDT', '');
-        _absLog.push({ sym, deferred: true, cutPnl });
-        continue;
-      }
-      pos._absorptionDeferred = false;
-      if (pos._live) {
-        try {
-          const instr = await this.getInstrInfo(pos.symbol);
-          const qty   = this.snapQty(cutQty, instr);
-          if (instr && qty < instr.minQty) {
-            this.log(`✂️ ${pos.symbol.replace('USDT','')}: absorption skipped — cut size below exchange minimum (${qty} < ${instr.minQty})`, 'info');
-            continue;
-          }
-          await this.livePlaceOrder({ symbol: pos.symbol, side: 'Buy', orderType: 'Market', qty: qty.toString(), timeInForce: 'IOC', reduceOnly: true });
-        } catch(e) {
-          this.log(`${pos.symbol.replace('USDT','')}: absorption cut failed — ${e.message}`, 'error');
-          continue;
-        }
-      }
-      const cutFee = this._estTradeFee(pos, mark, cutQty); // paper only; cut size alone
-      pos.totalSize = Math.max(0, pos.totalSize - cutQty);
-      pos.margin   *= (1 - cutFraction);
-      if (pos.notional)           pos.notional          *= (1 - cutFraction);
-      if (pos._laggardInitialEV)  pos._laggardInitialEV *= (1 - cutFraction);
-      pos._lastAbsorptionAt = now;
-      pos._absorptionCount  = (pos._absorptionCount || 0) + 1;
-      this.sess.pnl = parseFloat((this.sess.pnl + cutPnl - cutFee).toFixed(6));
-      for (const p of this.positions) p._laggardLostValue = (p._laggardLostValue || 0) + cutPnl - cutFee;
-      this._refreshLaggardEdaTp();
-      // Update or create absorption tab in closed trades
-      const tabId = 'absorption_' + pos.id;
-      let tab = this.closedTrades.find(t => t.id === tabId);
-      if (!tab) {
-        tab = { id: tabId, posId: pos.id, reason: 'absorption', symbol: pos.symbol, openedAt: pos.openedAt, entryPrice: pos.entryPrice, origEntryPrice: pos._origEntryPrice ?? pos.entryPrice, dcaStage: pos.dcaStage, cuts: [], totalPnl: 0, finalClose: null, isOpen: true, firstCutAt: now };
-        this.closedTrades.push(tab);
-      }
-      tab.cuts.push({ pnl: cutPnl, roi: cutRoi, mark, cutAt: now, kind: 'loss', fee: cutFee });
-      tab.totalPnl   = parseFloat((tab.totalPnl + cutPnl - cutFee).toFixed(6));
-      tab.entryPrice = pos.entryPrice;
-      tab.dcaStage   = pos.dcaStage;
-      tab.lastCutAt  = now;
-      // Margin shrank and the absorbed loss grew — reconsider the target
-      await this._retarget(pos, null);
-      const sym = pos.symbol.replace('USDT', '');
-      const _nextAbsorpMs  = isOutlier ? 30 * 1000 : Math.max(30 * 1000, Math.round(5 * 60 * 1000 / Math.pow(2, pos._absorptionCount)));
-      const _nextAbsorpStr = _nextAbsorpMs >= 60000 ? (_nextAbsorpMs / 60000).toFixed(1) + 'min' : Math.round(_nextAbsorpMs / 1000) + 's';
-      _absLog.push({ sym, deferred: false, cutPnl, cutRoi, mark, count: pos._absorptionCount, isOutlier, nextStr: _nextAbsorpStr });
-    }
-
-    // Retroactive batch rollup — one log entry for all absorption activity this cycle
-    if (_absLog.length > 0) {
-      const cuts      = _absLog.filter(a => !a.deferred);
-      const deferreds = _absLog.filter(a =>  a.deferred);
-      const totalPnl  = cuts.reduce((s, a) => s + a.cutPnl, 0);
-      const symParts  = [
-        ...cuts.map(a => `${a.sym}${a.isOutlier ? '[OUT]' : ''}×${a.count}`),
-        ...deferreds.map(a => `${a.sym}(deferred)`),
-      ].join(' · ');
-      const minNext   = cuts.length ? cuts[cuts.length - 1].nextStr : '30s';
-      this.logRollup('absorb_batch', `✂️ Absorption ×${cuts.length}${deferreds.length ? ` +${deferreds.length} deferred` : ''} — ${symParts} | total ${totalPnl >= 0 ? '+' : ''}${totalPnl.toFixed(3)} USDT | next ${minNext}`, 'warn');
-    }
-
-    this.persist();
-  },
-
-  // ── Outlier Deceleration ──
-  async runOutlierDeceleration() {
-    const now        = Date.now();
-    const outlierMul = this.cfg.outlierMultiplier || 2.5;
-    const baseMargin = this.cfg.minNotional / this.cfg.leverage;
-
-    const _decelLog = [];    // collects per-action data for end-of-loop batch rollup
-
-    for (const pos of [...this.positions]) {
-      if (_closingIds.has(pos.id)) continue;
-      if (pos._amaActive && !pos._amaCancelled) continue;
-
-      // Cut kinds: deceleration must not regrow what an absorber is deliberately shrinking.
-      // - Laggard Absorption shed this position on purpose — never size it back up.
-      // - Loss Absorption is mid-trim (position still below its trigger) — wait until it recovers.
-      if (this._hasLaggardCuts(pos)) { pos._decelerationCount = 0; continue; }
-      if (this.cfg.lossAbsorptionEnabled && (pos._absorptionCount || 0) > 0) continue;
-
-      // A position qualifies for deceleration if its margin is an outlier
-      // (undersized relative to the rest of the book)
-      if (this.positions.length < 2) continue;
-      const others        = this.positions.filter(p => p.id !== pos.id);
-      const avgMargin     = others.reduce((s, p) => s + (p.margin || 0), 0) / others.length;
-      const marginOutlier = avgMargin > 0 && (pos.margin || 0) <= avgMargin / outlierMul;
-      if (!marginOutlier) { pos._decelerationCount = 0; continue; }
-
-      const _decelDelay = Math.max(30 * 1000, Math.round(5 * 60 * 1000 / Math.pow(2, pos._decelerationCount || 0)));
-      if (now - (pos._lastDecelerationAt || 0) < _decelDelay) continue;
-      if (pos._nextDcaPlaceAt && pos._nextDcaPlaceAt > now) continue;
-      // Deceleration fires a plain Market order and updates local margin
-      // optimistically, with no fill confirmation step (unlike DCA/AMa, which
-      // confirm via execution history before touching local state) — so give
-      // the exchange a beat to settle before considering another add on the
-      // same position, rather than stacking unconfirmed adds on top of each other.
-      if (pos._live && pos._marginPendingUntil && now < pos._marginPendingUntil) continue;
-
-      const mark    = pos.markPrice || pos.entryPrice;
-      const addMgn  = Math.max(pos.margin * 0.05, baseMargin);
-      const addQty  = addMgn * pos.leverage / mark;
-      if (addQty <= 0) continue;
-
-      // fillPrice/filledQty default to the pre-order local estimate (pseudo mode,
-      // or a live fill-confirmation miss) and are overwritten below with the
-      // exchange-confirmed values once the order response comes back.
-      let fillPrice = mark, filledQty = addQty;
-      let instr = null;
-
-      if (pos._live) {
-        try {
-          instr = await this.getInstrInfo(pos.symbol);
-          const qty   = this.snapQty(addQty, instr);
-          if (instr && qty < instr.minQty) {
-            this.log(`📉 ${pos.symbol.replace('USDT','')}: deceleration skipped — add size below exchange minimum (${qty} < ${instr.minQty})`, 'info');
-            continue;
-          }
-          const _res = await this.livePlaceOrder({ symbol: pos.symbol, side: 'Sell', orderType: 'Market', qty: qty.toString(), timeInForce: 'IOC', reduceOnly: false });
-          // Market IOC fires-and-fills essentially instantly, but the actual fill
-          // price can still differ from the pre-order mark on a fast-moving
-          // outlier — average entry must be built from the confirmed fill, not
-          // the stale local estimate, the same way DCA/AMa confirm via execution
-          // history before touching local state.
-          const _confirmedPrice = parseFloat(_res.avgPrice);
-          const _confirmedQty   = parseFloat(_res.qty);
-          fillPrice = (_confirmedPrice > 0) ? _confirmedPrice : mark;
-          filledQty = (_confirmedQty   > 0) ? _confirmedQty   : qty;
-        } catch(e) {
-          this.log(`${pos.symbol.replace('USDT','')}: deceleration add failed — ${e.message}`, 'error');
-          continue;
-        }
-      }
-
-      // Update weighted-average entry price from the confirmed fill (live) or
-      // the local estimate (pseudo)
-      const oldNotional  = pos.entryPrice * pos.totalSize;
-      const addNotional  = fillPrice * filledQty;
-      const _prevMgn     = pos.margin;
-      const _addMgn      = pos._live ? (addNotional / pos.leverage) : addMgn;
-      pos.totalSize     += filledQty;
-      pos.entryPrice     = (oldNotional + addNotional) / pos.totalSize;
-      pos.margin        += _addMgn;
-      if (pos.notional)  pos.notional += _addMgn * pos.leverage;
-      // Re-aim TP from the new margin (target stays initial-margin based)
-      if (!instr) instr = await this.getInstrInfo(pos.symbol).catch(() => null);
-      await this._retarget(pos, instr);
-
-      pos._lastDecelerationAt = now;
-      pos._decelerationCount  = (pos._decelerationCount || 0) + 1;
-      if (pos._live) pos._marginPendingUntil = now + 8000;
-
-      const _nextMs  = Math.max(30 * 1000, Math.round(5 * 60 * 1000 / Math.pow(2, pos._decelerationCount)));
-      const _nextStr = _nextMs >= 60000 ? (_nextMs / 60000).toFixed(1) + 'min' : Math.round(_nextMs / 1000) + 's';
-      const sym      = pos.symbol.replace('USDT', '');
-      _decelLog.push({ sym, count: pos._decelerationCount, addMgn: _addMgn, nextStr: _nextStr });
-    }
-
-    // Retroactive batch rollup — one log entry for all deceleration activity this cycle
-    if (_decelLog.length > 0) {
-      const totalAdd  = _decelLog.reduce((s, a) => s + a.addMgn, 0);
-      const symParts  = _decelLog.map(a => `${a.sym}[M]×${a.count}`).join(' · ');
-      const minNext   = _decelLog[_decelLog.length - 1].nextStr;
-      this.logRollup('decel_batch', `📉 Deceleration ×${_decelLog.length} — ${symParts} | +${totalAdd.toFixed(2)} margin total | next ${minNext}`, 'warn');
-    }
-  },
-
-  // ── Second Wind ──
-  // When the final DCA stage fills on a position whose margin has been reduced by absorption,
-  // recalibrate the stage count to match the effective stage the reduced margin represents
-  // and queue new DCA orders from current price rather than setting SL immediately.
-
-  _expectedMarginAtStage(k) {
-    const mult = this.cfg.dcaMultiplier || 1;
-    let cum = 0;
-    for (let i = 0; i <= k; i++) cum += this.cfg.minNotional * Math.pow(mult, i);
-    return cum / this.cfg.leverage;
-  },
-
-  _applySecondWind(pos, mark, instr) {
-    const origMax       = pos._originalStageCount || pos._stageCount;
-    const expectedFinal = this._expectedMarginAtStage(origMax);
-    if (pos.margin >= expectedFinal * 0.90) return false;
-
-    // Highest stage K where cumulative expected margin <= current margin
-    let effectiveStage = 0;
-    for (let k = 1; k <= origMax; k++) {
-      if (this._expectedMarginAtStage(k) <= pos.margin * 1.01) effectiveStage = k;
-      else break;
-    }
-    const giftedStages = origMax - effectiveStage;
-    if (giftedStages <= 0) return false;
-
-    if (!pos._originalStageCount) pos._originalStageCount = origMax;
-    pos._stageCount = pos.dcaStage + giftedStages;
-
-    if (!pos._dcaDelayQueue) pos._dcaDelayQueue = [];
-    const addPcts = this._addPcts();
-    for (let i = 0; i < giftedStages; i++) {
-      const addPct        = addPcts[Math.min(i, addPcts.length - 1)];
-      const addPrice      = instr ? this.snapPrice(mark * (1 + addPct / 100), instr) : parseFloat((mark * (1 + addPct / 100)).toFixed(8));
-      const stageNotional = this.cfg.minNotional * Math.pow(this.cfg.dcaMultiplier || 1, i + 1);
-      const addQty        = instr ? this.snapQty(stageNotional / addPrice, instr) : parseFloat((stageNotional / addPrice).toFixed(8));
-      const stageNum      = pos.dcaStage + i + 1;
-      pos._dcaDelayQueue.push({ label: 'Add' + stageNum, originalStage: stageNum, price: addPrice, qty: addQty, stageRoi: this._tpRoi(stageNum), stageTp: null, avgAfter: null, _secondWind: true });
-    }
-    if (!pos._nextDcaPlaceAt) pos._nextDcaPlaceAt = Date.now() + 5 * 60 * 1000;
-
-    pos._secondWindApplied    = true;
-    pos._secondWindBaseStage  = pos.dcaStage || 0;
-    const sym = pos.symbol.replace('USDT', '');
-    this.log(`💨 ${sym}: Second Wind — margin $${pos.margin.toFixed(2)} vs expected $${expectedFinal.toFixed(2)}, recalibrated to stage ${effectiveStage}, +${giftedStages} stage${giftedStages > 1 ? 's' : ''} queued`, 'warn');
-    this.persist();
-    return true;
-  },
-
-  async runSecondWindCheck() {
-    for (const pos of [...this.positions]) {
-      const origMax = pos._originalStageCount || pos._stageCount;
-      if (pos.dcaStage < origMax) continue;
-      const expectedFinal = this._expectedMarginAtStage(origMax);
-      if (pos.margin >= expectedFinal * 0.90) continue;
-      const mark  = pos.markPrice || pos.entryPrice;
-      const instr = await this.getInstrInfo(pos.symbol);
-      if (!instr) continue;
-      const applied = this._applySecondWind(pos, mark, instr);
-      if (applied && pos._slFinalSet) {
-        pos._slFinalSet = false;
-        if (pos._live) { try { await this.liveSetSL(pos.symbol, 0); } catch(e) {} }
-      }
-    }
-  },
-
-  // ── Debt Recovery ──
-  // Positions that Loss Absorption has cut get a personalised TP that adds the cut loss on top
-  // of the normal target. Regular TP is blocked until that debt is won back. Laggard Absorption cuts
-  // are not debt (the book carries them) and never trigger this.
-  async runDebtRecoveryCheck() {
-    if (this.cfg.debtRecoveryEnabled === false) return;
-    for (const pos of [...this.positions]) {
-      // Only Loss Absorption cuts create debt. Laggard Absorption cuts are carried by the book.
-      const debt = this._absorbedLoss(pos);
-      if (!(debt > 0)) {
-        if (pos._debtRecovery) {
-          pos._debtRecovery            = false;
-          pos._debtRecoveryTpPrice  = 0;
-        }
-        continue;
-      }
-
-      const absLoss  = -debt; // negative
-      const raw      = this._computeDebtRecoveryTp(pos, absLoss);
-      const instr    = await this.getInstrInfo(pos.symbol).catch(() => null);
-      const snapped  = raw > 0 ? (instr ? this.snapPrice(raw, instr) : parseFloat(raw.toFixed(8))) : 0;
-
-      const wasInRecovery           = !!pos._debtRecovery;
-      pos._debtRecovery               = snapped > 0;
-      pos._debtRecoveryTpPrice     = snapped;
-
-      if (!wasInRecovery && snapped > 0) {
-        const sym = pos.symbol.replace('USDT', '');
-        this.log(`🩹 ${sym}: Debt Recovery TP → ${fmtP(snapped)} (debt $${Math.abs(absLoss).toFixed(3)})`, 'info');
-      }
-    }
-    this.persist();
-  },
-
-  // ── Sacrifice ──
-  // Collective-uPnL tripwires are sized off the Operational Balance Cap (Sizing → DCA):
-  // threshold = pct % × opBalance. 0 means "unavailable" (cap off or unset) and the feature idles.
-  _opBalCap() {
-    return (this.cfg.opBalanceEnabled && this.cfg.opBalance > 0) ? this.cfg.opBalance : 0;
-  },
-  _sacrificeThreshold() {
-    return this._opBalCap() * ((parseFloat(this.cfg.sacrificePctBal) || 2.5) / 100);
-  },
-  _cascadeThreshold() {
-    return this._opBalCap() * ((parseFloat(this.cfg.cascadePctBal) || 2.5) / 100);
-  },
-  _collectiveUpnl() {
-    return this.positions.reduce((s, p) => s + (p.upnl || 0), 0);
-  },
-
   _totalAllocated() {
     return this.positions.reduce((s, p) => s + (p.margin || 0), 0);
   },
@@ -4000,19 +3078,48 @@ function psycho() { return {
   // since their state at this stage's eventual (unknown, future) fire time
   // can't be predicted — same approximation the rest of the watcher accepts
   // by re-checking every ~5s rather than solving the whole book forward.
+  // Margin sitting in resting conditionals (DCA and AMa), optionally leaving one order out.
+  _pendingMargin(excl = null) {
+    let m = 0;
+    for (const p of this.positions) {
+      const lev = p.leverage || this.cfg.leverage || 1;
+      for (const o of (p.orders || [])) if (o.type === 'cond' && !o.filled && o !== excl) m += (o.qty || 0) * o.price / lev;
+      if (p._amaActive && !p._amaCancelled) for (const o of (p._amaOrders || [])) if (!o.filled && o !== excl) m += (o.qty || 0) * o.price / lev;
+    }
+    return m;
+  },
+
+  // Operational Balance in use: open margin + resting conditional margin + unrealized losses (profit never offsets).
+  _capUsed(upnl = null) {
+    const u = upnl ?? this.positions.reduce((s, p) => s + (p.upnl || 0), 0);
+    return this._totalAllocated() + this._pendingMargin() + Math.max(0, -u);
+  },
+
+  _capCeiling() {
+    return this.cfg.opBalance * (1 - (this.cfg.opBalanceBufferPct ?? 10) / 100);
+  },
+
+  // Would a new entry (base order, Add1 and the whole AMa ladder) fit under the buffered ceiling?
+  _entryFits() {
+    if (!this.cfg.opBalanceEnabled || !(this.cfg.opBalance > 0)) return true;
+    const lev = this.cfg.leverage || 1;
+    let need = this.cfg.minNotional / lev;
+    if (!this.cfg.firstOrderDelay && this.cfg.dcaStages > 0) need += this.cfg.minNotional * this.cfg.dcaMultiplier / lev;
+    if (this.cfg.amaEnabled) need += this._damaOrderCount() * this.cfg.minNotional / lev;
+    return this._capUsed() + need <= this._capCeiling();
+  },
+
   _dcaClampQty(pos, add, plannedQty) {
     if (!this.cfg.opBalanceEnabled || !(this.cfg.opBalance > 0)) return plannedQty;
-    const bufferPct = this.cfg.opBalanceBufferPct ?? 10;
-    const ceiling   = this.cfg.opBalance * (1 - bufferPct / 100);
+    const ceiling = this._capCeiling();
 
     const P  = add.price;   // this stage fires here — use the trigger price, not current mark
     const E0 = pos.entryPrice, S0 = pos.totalSize, L = pos.leverage, margin0 = pos.margin;
     const projectedPosUpnlAtFire = S0 * (E0 - P); // exact — independent of add size
 
-    const totalAllocNow = this._totalAllocated();       // includes margin0 at current (pre-add) size
     const totalUpnlNow  = this.acct.upnl || 0;
     const projectedTotalUpnl = totalUpnlNow - (pos.upnl || 0) + projectedPosUpnlAtFire;
-    const effAllocBeforeAdd  = totalAllocNow - projectedTotalUpnl;
+    const effAllocBeforeAdd  = this._totalAllocated() + this._pendingMargin(add) + Math.max(0, -projectedTotalUpnl);
 
     const headroom = ceiling - effAllocBeforeAdd;
     if (headroom <= 0) return 0;
@@ -4041,7 +3148,7 @@ function psycho() { return {
     if (snapped <= 0 || (instr && snapped < instr.minQty)) {
       if (!pos._dcaCapped) {
         pos._dcaCapped = true;
-        this.log(`🧢 ${pos.symbol.replace('USDT','')}: ${add.label} capped to zero by operational balance — DCA paused on this position until headroom frees up`, 'warn');
+        this.log(`🧢 ${pos.symbol.replace('USDT','')}: ${add.label} Bal. Excd — DCA paused until headroom frees up`, 'warn');
       }
       return false;
     }
@@ -4050,97 +3157,6 @@ function psycho() { return {
     add.qty = snapped;
     this.log(`🧢 ${pos.symbol.replace('USDT','')}: ${add.label} clamped by operational balance — ${orig.toFixed(6)} → ${snapped.toFixed(6)}`, 'warn');
     return true;
-  },
-
-  // Active while collective uPnL is worse than -(sacrificePctBal % of the Operational Balance Cap).
-  _isSacrificeActive() {
-    if (!this.cfg.sacrificeEnabled || this.positions.length === 0) return false;
-    const thresh = this._sacrificeThreshold();
-    return thresh > 0 && this._collectiveUpnl() <= -thresh;
-  },
-
-  // Pre-open guard. A fresh position starts at ~0 uPnL so it can't move the collective figure —
-  // opening is blocked exactly while Sacrifice is already active.
-  _wouldTripSacrifice() {
-    return this._isSacrificeActive();
-  },
-
-  // Single-position Sacrifice estimate (config readout). Sacrifice trips on COLLECTIVE uPnL, so this answers:
-  // "if ONE position carried the whole threshold loss by itself, how much margin would it be using when
-  // that loss lands?" Walks the configured DCA ladder (entry price normalised to 1; short: adverse move is price UP), finds the
-  // ladder segment where the position's own loss reaches _sacrificeThreshold(), and reports the cumulative
-  // margin of the stages filled by then. Mirrors _dcaClampQty for a book of one: each add is shrunk so
-  // (margin − uPnL) at its trigger price stays under the Operational Balance ceiling. Pure ladder — ignores
-  // loss absorption, fees, funding and exchange lot rounding. Read-only; safe to call from templates.
-  sacrificeSingleEst() {
-    const T = this._sacrificeThreshold();
-    if (!(T > 0)) return { state: 'nocap' };
-    const N = this.cfg.minNotional, L = this.cfg.leverage || 1, m = this.cfg.dcaMultiplier;
-    const pcts = this._addPcts().map(p => p / 100);
-    const cap = this._opBalCap();
-    const ceiling = cap * (1 - (this.cfg.opBalanceBufferPct ?? 10) / 100);
-    const initMargin = N / L;
-    let S = N, C = N;                       // S = size in units (price 1 = entry), C = cost basis (notional)
-    let clamped = false, paused = false;
-    for (let k = 0; ; k++) {
-      const hasNext = !paused && k < pcts.length;
-      const nextP   = hasNext ? (1 + pcts[k]) : null;
-      // Last segment runs to the final SL (slDistPct past the last stage's trigger); a DCA paused by the cap never sets one.
-      const endP    = hasNext ? nextP : (paused ? null : ((1 + pcts[pcts.length - 1]) * (1 + this._slDist())));
-      const lossEnd = endP == null ? Infinity : (S * endP - C);
-      if (lossEnd >= T) {
-        const P = (C + T) / S;
-        const margin = C / L;
-        const nextTrig = hasNext ? (pcts[k] * 100) : null;
-        const trigPct = nextTrig == null ? '' : (Math.round(nextTrig * 100) / 100);
-        return {
-          state: 'trip', stage: k, stageLabel: k === 0 ? 'Entry only' : 'DCA' + k,
-          margin, initMargin, mult: margin / initMargin, capPct: margin / cap * 100,
-          move: (P - 1) * 100, loss: T, roi: T / margin * 100,
-          nextLabel: hasNext ? 'DCA' + (k + 1) : (paused ? 'DCA paused by balance cap' : 'SL'),
-          nextTrig: hasNext ? ('+' + trigPct + '%') : null,
-          clamped, paused,
-        };
-      }
-      if (!hasNext) return { state: 'never', margin: C / L, initMargin, slLoss: lossEnd, stageLabel: k === 0 ? 'Entry only' : 'DCA' + k, clamped };
-      // Fill stage k+1 at nextP, shrunk by the Operational Balance clamp
-      const planned  = N * Math.pow(m, k + 1);
-      const headroom = ceiling - (C / L + (S * nextP - C));
-      const add      = Math.min(planned, Math.max(0, headroom * L));
-      if (add < planned - 1e-9) clamped = true;
-      if (add <= 1e-9) { paused = true; k--; continue; } // stay on this stage's label
-      S += add / nextP; C += add;
-    }
-  },
-
-  // Closes ONE position per cycle, worst uPnL first, until collective uPnL is back inside the
-  // threshold (the next cycle re-evaluates with the loser gone). Debt Recovery positions are last resort.
-  async runSacrificeCheck() {
-    if (!this._isSacrificeActive()) return;
-    const floor = this.cfg.sacrificeFloor ?? 5;
-    if (this.positions.length <= floor) return;
-
-    const _inRecovery = p => this.cfg.debtRecoveryEnabled !== false && p._debtRecovery && p._debtRecoveryTpPrice > 0;
-    const eligible   = this.positions.filter(p => !_closingIds.has(p.id));
-    const notInRecovery = eligible.filter(p => !_inRecovery(p));
-    const pool       = notInRecovery.length > 0 ? notInRecovery : eligible;
-    const target     = [...pool].sort((a, b) => (a.upnl || 0) - (b.upnl || 0))[0];
-    if (!target) return;
-
-    this.log(`🔥 Sacrifice — collective uPnL $${this._collectiveUpnl().toFixed(2)} ≤ -$${this._sacrificeThreshold().toFixed(2)} (${this.cfg.sacrificePctBal ?? 2.5}% of $${this.cfg.opBalance}) — closing ${target.symbol.replace('USDT','')} ($${(target.upnl||0).toFixed(2)})`, 'warn');
-    await this.closePosition(target, 'sacrifice');
-  },
-
-  psychoLaggardInfo() {
-    if (this.positions.length < 2) return { symbol:'—', buffedEV:0, lostValue:0, upnl:0, buffedED:0 };
-    const laggard      = this._pickLaggard();
-    const ev           = laggard._laggardInitialEV || 0;
-    const lostValue    = laggard._laggardLostValue || 0;
-    const uPnl         = laggard.upnl ?? 0;
-    const buffMult     = 1 + (this.cfg.laggardProfitOffset ?? 50) / 100;
-    const buffedEV     = ev * buffMult;
-    const buffedED     = buffedEV - lostValue - uPnl;
-    return { symbol: laggard.symbol, buffedEV, lostValue, upnl: uPnl, buffedED, edaTpPrice: laggard._edaTpPrice || null, markPrice: laggard.markPrice || 0 };
   },
 
   // ── DAMa (Dynamic AMa) ──
@@ -4337,10 +3353,8 @@ function psycho() { return {
          : this.mgnSort !== 0 ? [...l].sort((a,b) => this.mgnSort*((b.margin||0)-(a.margin||0)))
          : l;
   },
-  // Compact tile: TP follows the card's precedence (Debt Recovery → EDa → projected AMa → current)
+  // Compact tile: TP follows the card's precedence (projected AMa → current)
   _tileTp(pos) {
-    if (pos._debtRecovery && pos._debtRecoveryTpPrice && this.cfg.debtRecoveryEnabled !== false) return fmtP(pos._debtRecoveryTpPrice);
-    if (this.isLaggard(pos) && pos._edaTpPrice) return fmtP(pos._edaTpPrice);
     if (!pos.currentTpPrice && pos._amaActive && !pos._amaCancelled && pos._amaOrders && pos._amaOrders.length) {
       const proj = pos._amaOrders[pos._amaOrders.length - 1].finalTp;
       if (proj > 0) return fmtP(proj);
@@ -4581,7 +3595,7 @@ function psycho() { return {
   },
 
   // ── Force-close rollup ──
-  // Groups force/laggard closes within a 15-min sliding window into one log entry.
+  // Groups force closes within a 15-min sliding window into one log entry.
   _addForceRollup(item) {
     if (!this._rollupBuf) this._rollupBuf = [];
     // Absorb the absorption tab's cumulative PnL so _flushRollup owns the complete data
@@ -4683,12 +3697,7 @@ function psycho() { return {
 
 
   _activeTpForPos(pos) {
-    if (!pos) return { price: 0, kind: 'tp' };
-    const inRecovery = this.cfg.debtRecoveryEnabled !== false && pos._debtRecovery && (pos._debtRecoveryTpPrice || 0) > 0 && !this._rcLockLifted(pos);
-    if (inRecovery) return { price: pos._debtRecoveryTpPrice || 0, kind: 'eda' };
-    const isLaggard = this.isLaggard(pos);
-    if (isLaggard && (pos._edaTpPrice || 0) > 0) return { price: pos._edaTpPrice || 0, kind: 'eda' };
-    return { price: pos.currentTpPrice || 0, kind: 'tp' };
+    return { price: pos?.currentTpPrice || 0 };
   },
 
   _dcaBand(pos) {
@@ -4723,6 +3732,10 @@ function psycho() { return {
   },
 
   // ── DCA helpers ──
+  _dcaDelayMs(stage) {
+    return Math.max(1, stage || 0) * (this.cfg.dcaDelayMult || 5) * 60 * 1000;
+  },
+
   _addPcts() {
     const n = this.cfg.dcaStages;
     if (n === 3) return [3, 9, 15];
@@ -4731,7 +3744,7 @@ function psycho() { return {
 
   // ── TP targeting ──
   // The TP target is a fixed USDT amount: entryTpRoi % of the margin the position was OPENED with
-  // (plus any loss the position has absorbed, which it must win back). The ROI on the CURRENT margin
+  // The ROI on the CURRENT margin
   // that delivers that amount is target / margin, so a bigger post-DCA margin means a smaller ROI
   // (initial $1, TP 25% = $0.25; after a DCA to $3 the TP sits at 8.33% of $3, still $0.25).
   // Floor: twice the round-trip fee ROI, so the TP can never land inside the fees.
@@ -4741,30 +3754,10 @@ function psycho() { return {
     return pos._initMargin || (this.cfg.minNotional / (pos.leverage || this.cfg.leverage));
   },
 
-  // ── Cut kinds ──
-  // Every absorption cut is tagged with who made it:
-  //   'loss'    — Loss Absorption trimmed a deep loser. The position carries that loss as its own
-  //               debt (Debt Recovery target, TP target add-on).
-  //   'laggard' — Laggard Absorption shed part of the laggard. The book carries that loss (it is
-  //               propagated to the OTHER positions' lost value), so it is NOT the laggard's debt.
-  // Cuts saved before kinds existed are untagged and count as 'loss' (the old behaviour).
-  _cutTab(pos) { return this.closedTrades.find(x => x.id === 'absorption_' + pos.id); },
-  _cutsOfKind(tab, kind) { return ((tab && tab.cuts) || []).filter(c => (c.kind || 'loss') === kind); },
-
-  // Debt this position must win back: loss it has realised through Loss Absorption cuts (positive number).
-  // Laggard Absorption cuts are deliberately excluded.
-  _absorbedLoss(pos) {
-    const sum = this._cutsOfKind(this._cutTab(pos), 'loss').reduce((a, c) => a + (c.pnl || 0) - (c.fee || 0), 0); // net of estimated cut fees
-    return sum < 0 ? Math.abs(sum) : 0;
-  },
-
-  // True once Laggard Absorption has shed any part of this position on purpose
-  _hasLaggardCuts(pos) { return this._cutsOfKind(this._cutTab(pos), 'laggard').length > 0; },
-
-  // ROI (% of `margin`) that yields initMargin × entryTpRoi % + absLoss in USDT
-  _tpRoiFor(initMargin, margin, lev, absLoss = 0) {
+  // ROI (% of `margin`) that yields initMargin × entryTpRoi % in USDT
+  _tpRoiFor(initMargin, margin, lev) {
     if (!(margin > 0)) return this.cfg.entryTpRoi;
-    const targetUsd = initMargin * this.cfg.entryTpRoi / 100 + absLoss;
+    const targetUsd = initMargin * this.cfg.entryTpRoi / 100;
     return Math.max(targetUsd / margin * 100, this._tpFloorRoi(lev));
   },
 
@@ -4777,33 +3770,25 @@ function psycho() { return {
     return Math.max(this.cfg.entryTpRoi / sum, this._tpFloorRoi(this.cfg.leverage));
   },
 
-  // Re-aim the TP after any margin change (DCA fill, loss-absorption cut, deceleration add):
-  // current TP from the real margin and absorbed loss, plus every unfilled/queued DCA stage's
+  // Re-aim the TP after any margin change (e.g. a DCA fill):
+  // current TP from the real margin, plus every unfilled/queued DCA stage's
   // stageTp from the margin the position will have once that stage fills.
   async _retarget(pos, instr, force = false) {
     if (!instr) instr = await this.getInstrInfo(pos.symbol).catch(() => null);
     const lev     = pos.leverage;
     const initM   = this._initMarginOf(pos);
-    const absLoss = this._absorbedLoss(pos);
     const snap    = p => instr ? this.snapPrice(p, instr) : parseFloat(p.toFixed(8));
     const tpAt    = (avg, r) => avg * (1 - (r / 100) / lev);
-    const roi     = this._tpRoiFor(initM, pos.margin, lev, absLoss);
+    const roi     = this._tpRoiFor(initM, pos.margin, lev);
     if (force || !(pos._amaActive && !pos._amaCancelled)) pos.currentTpPrice = snap(tpAt(pos.entryPrice, roi));
     pos.tpPct = roi;
-    // EV = what the position is expected to make at its TP, excluding the absorbed loss it must recover
-    pos._laggardInitialEV = Math.max(0, pos.margin * roi / 100 - absLoss);
     let n = pos.entryPrice * pos.totalSize, s = pos.totalSize;
     const ahead = [...pos.orders.filter(o => o.type === 'cond' && !o.filled), ...(pos._dcaDelayQueue || [])];
     for (const o of ahead) {
       if (!(o.price > 0 && o.qty > 0)) continue;
       n += o.price * o.qty; s += o.qty;
-      const r = this._tpRoiFor(initM, n / lev, lev, absLoss);
+      const r = this._tpRoiFor(initM, n / lev, lev);
       o.stageRoi = r; o.avgAfter = n / s; o.stageTp = snap(tpAt(n / s, r));
-    }
-    this._refreshLaggardEdaTp();
-    if (this.cfg.debtRecoveryEnabled !== false && pos._debtRecovery && absLoss > 0) {
-      const _exRaw = this._computeDebtRecoveryTp(pos, -absLoss);
-      pos._debtRecoveryTpPrice = _exRaw > 0 ? snap(_exRaw) : 0;
     }
     return roi;
   },
@@ -4959,8 +3944,7 @@ function psycho() { return {
     } catch(e) { this.log(`${symbol}: setTp failed — ${e.message}`, 'warn'); return false; }
   },
 
-  // Mirrors the single governing TP price (normal / laggard EDa / Debt Recovery /
-  // AMa final-stage — see _activeTpForPos) to the exchange. This is the only place
+  // Mirrors the single governing TP price (see _activeTpForPos) to the exchange. This is the only place
   // that pushes TP live, replacing the old per-subsystem cancel/replace
   // limit-order dance, which tracked up to three independent resting orders
   // per position and could leave one stale or duplicated if a cancel silently
@@ -5121,21 +4105,20 @@ function psycho() { return {
     await this.liveApiCall('/v5/order/cancel', { category:'linear', symbol, orderId }, 'POST');
   },
 
-  // ── Live ladder conditional orders (DCA / AMa / Second Wind) ──
+  // ── Live ladder conditional orders (DCA / AMa) ──
   // These used to be purely local: the watcher polled mark price itself and
   // fired a plain Market order once it crossed the trigger — meaning a closed
   // tab or dropped connection silently skipped the add even though price moved
   // through the level. These place a real Bybit-side conditional (trigger) order
   // instead, so the exchange enforces the add whether or not this tab is open.
-  // Shared by DCA adds (rise-triggered), Second Wind (just a resumed DCA ladder,
-  // same delay-queue path), and AMa adds (fall-triggered, profit-direction).
+  // Shared by DCA adds (rise-triggered), the delay queue, and AMa adds (fall-triggered, profit-direction).
   _ladderOrderLinkId(pos, label) {
     return `pw${pos.id.toString(36).replace('.', '')}${label}`.slice(0, 36);
   },
 
   // Places a resting exchange-side conditional order for one ladder stage. Fires
   // as a taker Market order once LastPrice trades through triggerPrice.
-  // dir: 1 = trigger on price rise (DCA adds, Second Wind — short-biased, adds
+  // dir: 1 = trigger on price rise (DCA adds — short-biased, adds
   //          happen as price moves up against the position)
   //      2 = trigger on price fall (AMa adds — profit-direction flat adds)
   async livePlaceLadderConditional(pos, add, dir = 1) {
@@ -5249,18 +4232,14 @@ function psycho() { return {
           // actually holds against what our local bookkeeping expects, so a
           // silent drift (missed fill, partial fill, rejected order Bybit
           // didn't clearly error on) surfaces instead of accumulating unnoticed.
-          // Positions within their post-deceleration settling window are
-          // skipped — the exchange genuinely hasn't caught up yet there, not drifted.
-          if (!pos._marginPendingUntil || Date.now() >= pos._marginPendingUntil) {
-            const actualMargin = ep.positionIM != null
-              ? parseFloat(ep.positionIM)
-              : (parseFloat(ep.size || 0) * parseFloat(ep.avgPrice || pos.entryPrice)) / (parseFloat(ep.leverage) || pos.leverage);
-            const expectedMargin = pos.margin || 0;
-            if (actualMargin > 0 && expectedMargin > 0) {
-              const diffPct = Math.abs(actualMargin - expectedMargin) / expectedMargin * 100;
-              if (diffPct > 3 && Math.abs(actualMargin - expectedMargin) > 0.5) {
-                this.log(`⚠️ ${pos.symbol.replace('USDT','')}: margin mismatch — expected $${expectedMargin.toFixed(2)}, exchange shows $${actualMargin.toFixed(2)} (${diffPct.toFixed(1)}% off)`, 'warn');
-              }
+          const actualMargin = ep.positionIM != null
+            ? parseFloat(ep.positionIM)
+            : (parseFloat(ep.size || 0) * parseFloat(ep.avgPrice || pos.entryPrice)) / (parseFloat(ep.leverage) || pos.leverage);
+          const expectedMargin = pos.margin || 0;
+          if (actualMargin > 0 && expectedMargin > 0) {
+            const diffPct = Math.abs(actualMargin - expectedMargin) / expectedMargin * 100;
+            if (diffPct > 3 && Math.abs(actualMargin - expectedMargin) > 0.5) {
+              this.log(`⚠️ ${pos.symbol.replace('USDT','')}: margin mismatch — expected $${expectedMargin.toFixed(2)}, exchange shows $${actualMargin.toFixed(2)} (${diffPct.toFixed(1)}% off)`, 'warn');
             }
           }
         }
@@ -5490,6 +4469,22 @@ function psycho() { return {
   },
 
   // ── Bail ──
+  _isBalCapped(pos) {
+    return !!(this.cfg.opBalanceEnabled && this.cfg.opBalance > 0 && pos._dcaCapped);
+  },
+
+  // Stop scanning first and let an in-flight scan wind down, so nothing opens behind the bail.
+  async _balanceBail(alloc) {
+    if (this._balBailing) return;
+    this._balBailing = true;
+    try {
+      this.log(`🧢 Bal. Excd — cap usage $${alloc.toFixed(2)} over $${this.cfg.opBalance}: bailing all positions, scan off`, 'error');
+      if (this.bot.running) await this.stopBot();
+      for (let i = 0; this.bot.scanning && i < 300; i++) await new Promise(r => setTimeout(r, 200));
+      await this.bailAll();
+    } finally { this._balBailing = false; }
+  },
+
   async bailAll() {
     const snap = [...this.positions];
     if (!snap.length) { this.log('[PW] Bail: no active positions.', 'warn'); return; }
@@ -5628,7 +4623,6 @@ function psycho() { return {
         if (s.closedTrades)  this.closedTrades  = s.closedTrades;
         if (s.sess)          this.sess          = s.sess;
         if (s.peakAllocation != null) this.peakAllocation = s.peakAllocation;
-        this._migrateDebtRecovery();
         this.persist();
         this.log('State imported successfully.', 'success');
       } catch(err) {
