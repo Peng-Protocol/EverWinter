@@ -1,6 +1,6 @@
 # ❄️ EVERWINTER
 
-**EverWinter** is a browser-based trading suite for Bybit USDT Perpetuals executing the **Winter-Chaser** strategy. See the [Strategy Guide](StrategyBook.md) for trading logic and rationale.
+**EverWinter** is a browser-based trading suite for Bybit USDT Perpetuals executing the **Winter-Chaser** strategy. This README explains the **proactive** side (the Pseudo bots, their plugins and Breakout); the **reactive** side (PsychoWinter and PsychoChaser) is explained in the PsychoHandbook.
 
 ---
 
@@ -10,8 +10,8 @@
 |---|---|
 | `PseudoWinter.html` | Shorts-only simulation bot |
 | `PseudoChaser.html` | Longs-only simulation bot |
-| `PsychoWinter.html` | Shorts-only reactive approach standalone bot |
-| `PsychoChaser.html` | Longs-only reactive approach standalone bot |
+| `PsychoWinter.html` | Shorts-only reactive approach standalone bot (see the PsychoHandbook) |
+| `PsychoChaser.html` | Longs-only reactive approach standalone bot (see the PsychoHandbook) |
 | `ChartWinter.html` | Chart and market scan tool |
 | `ProofWinter.html` | Checks a PseudoWinter positions export against Bybit's k-lines and charts each entry and exit |
 | `plugins/modes/EverWinter.html` | Live trading plugin for PseudoWinter |
@@ -26,7 +26,7 @@ Open any `.html` file directly in a browser. No build step, no server, no instal
 
 In many countries, Bybit Global is IP-Banned, so check if you can access the Bybit website before running the bot, if not, get a VPN. 
 
-To trade proactively, run `PseudoChaser` (longs only) or `PseudoWinter` (shorts only) with `Breakout` loaded; the same file works on both bots. See `StrategyBook.md` and `PsychoHandbook` for details on the proactive and reactive trading setups, run `PsychoWinter` (shorts only) or `PsychoChaser` (longs only) for the reactive experience. 
+To trade proactively, run `PseudoChaser` (longs only) or `PseudoWinter` (shorts only) with `Breakout` loaded; the same file works on both bots; this README explains that proactive setup. For the reactive experience run `PsychoWinter` (shorts only) or `PsychoChaser` (longs only), which the `PsychoHandbook` explains. 
 
 **Plugins:** The plugin manager is at the bottom of the Config menu. Each plugin declares `targetBot` (`pseudowinter`, `pseudochaser` or `both`), and one built for the other bot opens with a yellow ⚠ warning on its card (logged once on load). A plugin that declares `both` (any case) or nothing never shows it. ([more](#general-details))
 
@@ -68,7 +68,7 @@ Changes take effect immediately and are persisted to localStorage automatically.
 |---|---|
 | **Scan Interval** (`scanMins`) | How often (minutes) the bot runs a full market scan. Controls both entry frequency and the scan bar in the UI. Can be changed while the bot is running (PseudoWinter/PseudoChaser): the interval is frozen when each cycle starts, so an edit applies from the next cycle and never fires or shifts the current one. |
 | **Max Positions** (`maxPos`) | Maximum simultaneously open positions. No new entries open once this is reached. Breakout also cancels its pending bundles and single conds. and stops placing them ([Max positions](#max-positions)). |
-| **Max Cond. Orders** (`maxCond`, default 30) | Maximum pending conditional-limit entries ([Conditional Orders](#conditional-orders)). Counted separately from **Max Positions**; no new cond. order is accepted once it is reached. |
+| **Max Cond. Orders** (`maxCond`, default **5**) | Maximum pending conditional-limit entries ([Conditional Orders](#conditional-orders)). Counted separately from **Max Positions**; no new cond. order is accepted once it is reached. The default was 30 before PseudoWinter 1.31.0 / PseudoChaser 1.27.0, and a value already saved is kept. |
 | **Compact View Columns** (`compactCols`, default **2**, 1 to 6) | How many columns open positions and cond. cards use in the [compact view](#compact-view). |
 | **Leverage** (`leverage`) | Position leverage. Affects order size and TP/SL prices. |
 | **Min Notional** (`minNotional`) | Base margin per position in USDT. Actual order size = minNotional × leverage. |
@@ -84,7 +84,7 @@ Changes take effect immediately and are persisted to localStorage automatically.
 | **Manual Halt** | Button (Halt tab) that blocks all new position entry indefinitely until manually lifted. Independent of Drawdown Throttle and Gains Lock — overrides both and doesn't stack with either. |
 | **Ticker Cooldown** (`bulkTickerCooldownHours`) | How long the bot reuses a cached bulk ticker fetch before hitting the API again (default 12h). The bulk list only says which symbols exist. |
 | **Keep Old Records** (`keepOldRecords`, default **on**) | Keeps closed trade cards until they are older than **Keep For**, instead of capping them at 50; off keeps only the newest 50 ([Closed trade storage](#closed-trade-storage)). |
-| **Keep For** (`keepRecordDays`, default **7**, 1 to 90) | Shown with Keep Old Records on: how many days a closed trade card is kept before it folds into the roll-up card. |
+| **Keep For** (`keepRecordDays`, default **7**, 1 to 90) | Shown with Keep Old Records on: how many days a closed trade card is kept before it folds into the roll-up card (the fold happens when the next trade closes). |
 | **Whiplash Audit** (`whiplashEnabled`) | When on, the position watcher fetches 1-minute klines near TP and near SL to confirm whether price spiked through either between watcher cycles. The SL audit (PseudoWinter 1.6.8 / PseudoChaser 1.6.9) uses the same proximity rule and 5-minute delay as the TP audit, with its own `_whiplashSlScheduled` flag, and closes at the SL price if a candle high (Winter) or low (Chaser) reached it. It aborts if the SL moved or cleared before the check ran. |
 | **Whiplash Proximity** (`whiplashProximityPct`) | How close (%) to the TP or SL price triggers the kline audit. One setting drives both, and it also drives the cond. order audit against target and worst case. |
 | **Max Gap Audit** (`gapMaxHours`, default **48**, 1 to 48) | The longest gap the [gap audit](#gap-audit) replays, for positions and sim cond. orders; a longer gap is capped to its last N hours and the audit logs that it was capped. PseudoWinter 1.7.0 / PseudoChaser 1.7.1. |
@@ -151,7 +151,9 @@ The log keeps the latest 300 entries in memory and in localStorage, dropping the
 
 The trades panel shows a card for each closed trade, newest first, with a close-reason badge: **TP**, **SL**, **FORCE** (runtime limit), **BAIL** (drawdown throttle bail), or a plugin's own label. The simulation bots also show estimated fees on each card, and Net PnL, win/loss and the drawdown and gains windows are net of them. ([more](#general-details))
 
-**Roll-up card**: closed trades older than **Keep For** (7 days by default) are compacted into a single roll-up card showing their net PnL, trade count, and the date range they cover; with **Keep Old Records** off, everything past the newest 50 is compacted instead. The roll-up is not a trade — it is a historical summary. In the PnL chart, the roll-up's net value acts as a baseline offset applied to every plotted point.
+**Roll-up card**: closed trades older than **Keep For** (7 days by default) are compacted into a single roll-up card showing their net PnL, trade count, and the date range they cover; with **Keep Old Records** off, everything past the newest 50 is compacted instead. The roll-up is not a trade — it is a historical summary. In the PnL chart, the roll-up's net value acts as a baseline offset applied to every plotted point. Rolling up is a bump (PseudoWinter 1.31.3 / PseudoChaser 1.27.3): it runs only when a **new** trade closes, and each close pushes **one** card, the oldest one past the limit, into the roll-up card, so a backlog of aged cards drains one close at a time. Loading, importing an export or changing a setting never rolls anything up, so cards that have aged past **Keep For** stay where they are until the next close.
+
+**Paging and search** (PseudoWinter 1.31.3 / PseudoChaser 1.27.3): the list draws the newest **40** cards, and a **more** text button at the bottom of the list adds 40 more per click, labelled with the pages (of 40) still to show (`more · 3 pages left`); it disappears once every card is shown. The roll-up card is the oldest, so it only appears once every individual card is showing. A **search bar** with an **ISOLATE** button sits at the top of the list, just below the header, and scrolls away with the list rather than following it. Type one or more tickers (`ETH`, or `ETHUSDT`; separate several with spaces or commas, e.g. `ETH SOL, BTC`) and press **ISOLATE** or Enter to list only the closes of those tickers, with a line under the bar giving the isolated closes, their wins and losses and their net PnL. A term matches a ticker exactly; only when no ticker matches it exactly does it fall back to a partial match, so `ETH` does not also pull in `ETHFI`. **ISOLATE** with an empty box, or the **✕** button, shows every trade again. The roll-up card is not searchable, and the header counts, session stats and PnL chart always cover every trade. Isolating starts again at 40 cards; the shown count and the filter are view state, not saved, so a reload goes back to the newest 40 with no filter.
 
 **PnL chart**: click the **PNL CHART** bar below the header to expand a cumulative PnL line chart, green when the net result is positive and red when negative. It only appears once at least 2 individual trades are closed. ([more](#general-details))
 
@@ -174,7 +176,7 @@ A plugin can enter through a conditional limit order instead of opening at once:
 
 **Bundles**: orders on one ticker that pass the same `bundle` string form a bundle, which takes **one** cond. slot, shows as one card and acts as one-cancels-other (the first order to fill cancels the rest). Each order's `kind` (e.g. `top` / `bottom`) names its role in the bundle. Orders with no `bundle` behave as before: one slot and one card each, and only one per ticker.
 
-Pending orders are listed under **Cond. Orders** in the market column, below Open Positions. A single order's card shows the ticker, side badge, plugin role badge and tag, then Entry, Target and Worst with a thin bar and the current price's distance from each; a bundle's card shows **BUNDLE · n** and the age, the shared Entry, then one row per order labelled by its `kind` (**TOP**, **BOTTOM**). **Max Cond. Orders** (default 30) counts slots (ten orders in five bundles use five), orders are saved with the bot's state and cancelled by **Bail All Positions & Cond. Orders**, and the fill is simulated on PseudoWinter/PseudoChaser but a real Bybit conditional limit order on EverWinter/SunChaser. ([more](#general-details))
+Pending orders are listed under **Cond. Orders** in the market column, below Open Positions. A single order's card shows the ticker, side badge, plugin role badge and tag, then Entry, Target and Worst with a thin bar and the current price's distance from each; a bundle's card shows **BUNDLE · n** and the age, the shared Entry, then one row per order labelled by its `kind` (**TOP**, **BOTTOM**). **Max Cond. Orders** (default 5) counts slots (ten orders in five bundles use five), orders are saved with the bot's state and cancelled by **Bail All Positions & Cond. Orders**, and the fill is simulated on PseudoWinter/PseudoChaser but a real Bybit conditional limit order on EverWinter/SunChaser. ([more](#general-details))
 
 ---
 
