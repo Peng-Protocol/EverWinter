@@ -57,7 +57,7 @@ The **DCA Ladder** table underneath shows exactly what each stage will cost at y
 |---|---|
 | Compact View Columns | A slider from 1 to 8 (default 3): how many tiles sit side by side in the compact position view. Fewer columns give wider tiles, more columns fit more positions on screen. See the Positions Menu section. |
 | Keep Old Records | **On by default.** Changes how closed trades roll up in the Trades menu: instead of keeping a fixed number of recent trades, trades are kept as individual cards until they are older than a set number of days. See the Trades Menu section. |
-| ↳ Max Record Age | Appears while Keep Old Records is on. A slider from 1 to 30 days (default 7): trades older than this fold into the Period Rollup. Moving the slider doesn't roll anything up on the spot; the change applies on the next trade close or the periodic check. |
+| ↳ Max Record Age | Appears while Keep Old Records is on. A slider from 1 to 30 days (default 7): trades older than this fold into the Period Rollup. Moving the slider doesn't roll anything up on the spot; the change applies on the next trade close. |
 
 #### DCA
 
@@ -91,7 +91,7 @@ trigger and came back between position-watch ticks. Binary-style positions
 with no DCA or AMa orders make no such checks at all.
 
 **Operational Balance Cap** — an optional ceiling on how much balance the bot
-commits, **on by default** ($250). Usage is the sum of three things: margin in
+commits, **on by default** ($500). Usage is the sum of three things: margin in
 open positions, margin in resting conditional orders (DCA and AMa), and
 unrealized losses. Profit never offsets it. The buffered ceiling is the
 balance minus the buffer (1% by default).
@@ -242,7 +242,7 @@ A running history of closed trades, most recent first. Trades from the same batc
 Closed trades are stored in the browser's IndexedDB (not localStorage), separately for pseudo and live mode. Trades saved by older versions in localStorage move across automatically the first time the bot loads. If IndexedDB isn't available in your browser, the bot falls back to localStorage.
 
 How old trades roll up depends on **Keep Old Records** (Config > Sizing):
-- **On (default):** every trade stays as its own card until it is older than **Max Record Age** (7 days by default). Older trades, and older Force Rollups, fold into the single Period Rollup card. It is checked on every trade close and every 10 minutes. A trade with no recorded close time counts as old. With a busy book, 7 days can mean a long list of cards.
+- **On (default):** every trade stays as its own card until it is older than **Max Record Age** (7 days by default). Older trades, and older Force Rollups, fold into the single Period Rollup card, but only when a new trade closes, and only one record per close: the oldest expired record is folded in and the rest wait for later closes. Nothing rolls up on a timer, when the bot loads, or when old records or an export are loaded, so a stale history stays as it is until trades start closing again. A trade with no recorded close time counts as old. With a busy book, 7 days can mean a long list of cards.
 - **Off:** the newest 100 trades stay as individual cards and everything older folds into the Period Rollup.
 
 Switching Keep Old Records off resumes the 100-trade cap, so the next close rolls up everything beyond the newest 100.

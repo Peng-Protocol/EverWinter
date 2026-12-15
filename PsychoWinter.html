@@ -1,10 +1,10 @@
 <!--
-PsychoWinter v1.28.0
+PsychoWinter v1.29.1
 Copyleft 2026 Peng Protocol — PsychoWinter fork
 
-v1.28.0 — Operational Balance now counts open margin, margin in resting conditionals (DCA and AMa) and unrealized losses only (profits don't free room). New entries, AMa ladders and DCA adds are held back when they wouldn't fit under the buffered cap.
+v1.29.1 — Default Operational Balance cap is now $500. Keep Old Records, its age slider and the compact-columns slider now respect the config lock like every other setting.
 
-v1.27.0 — If allocation (margin − uPnL) exceeds the Operational Balance, all positions are bailed and scanning stops. A DCA stage held back by the cap now shows "Bal. Excd".
+v1.29.0 — Keep Old Records now rolls up only when a trade closes, and only one record at a time: the oldest expired record folds into the Period Rollup per new close. Loading the bot, loading old records or an export, and the 10-minute timer no longer roll anything up.
 
    Licensed under the Apache License, Version 2.0 (the "License");
    you may not use this file except in compliance with the License.
@@ -343,19 +343,19 @@ input[type=text]:focus,input[type=password]:focus{border-color:rgba(255,32,64,.4
         <div class="sub-hd">Display &amp; History</div>
         <div class="g">
           <div class="lbl">Compact View Columns <b x-text="(cfg.compactCols||3)+(((cfg.compactCols||3)===1)?' column':' columns')"></b></div>
-          <input type="range" min="1" max="8" step="1" x-model.number="cfg.compactCols" @change="persist()">
+          <input type="range" min="1" max="8" step="1" x-model.number="cfg.compactCols" :disabled="cfgLocked" @change="persist()">
           <div class="hint">Tiles per row in the compact position view (click "allocated" in the positions header). Fewer columns give wider tiles.</div>
         </div>
         <div style="border-top:1px solid var(--border);margin:12px 0 10px"></div>
         <div class="lbl" style="margin-bottom:6px">Trade History</div>
-        <label class="tog" @click.prevent="cfg.keepOldRecords=!cfg.keepOldRecords;persist()">
+        <label class="tog" @click.prevent="if(!cfgLocked){cfg.keepOldRecords=!cfg.keepOldRecords;persist()}">
           <div class="tog-t" :class="cfg.keepOldRecords?'on':''"><div class="tog-k"></div></div>
           <span class="tog-l">Keep old records</span>
         </label>
-        <div class="hint" x-text="cfg.keepOldRecords ? ('Trades stay as individual cards until they are older than '+cfg.keepRecordDays+(cfg.keepRecordDays===1?' day':' days')+', then fold into the period roll-up (checked on every close and every 10 min).') : 'Off: the newest 100 trades stay as individual cards, older ones fold into the period roll-up.'"></div>
+        <div class="hint" x-text="cfg.keepOldRecords ? ('Trades stay as individual cards until they are older than '+cfg.keepRecordDays+(cfg.keepRecordDays===1?' day':' days')+', then fold into the period roll-up one record at a time, each time a new trade closes.') : 'Off: the newest 100 trades stay as individual cards, older ones fold into the period roll-up.'"></div>
         <div class="g lv1" x-show="cfg.keepOldRecords">
           <div class="lbl">Max record age <b x-text="cfg.keepRecordDays+(cfg.keepRecordDays===1?' day':' days')"></b></div>
-          <input type="range" min="1" max="30" step="1" x-model.number="cfg.keepRecordDays" @change="persist()">
+          <input type="range" min="1" max="30" step="1" x-model.number="cfg.keepRecordDays" :disabled="cfgLocked" @change="persist()">
         </div>
         <div class="sub-hd">DCA</div>
         <div class="g">
@@ -1187,7 +1187,7 @@ input[type=text]:focus,input[type=password]:focus{border-color:rgba(255,32,64,.4
 </div><!-- end .main -->
 
 <script>
-const VERSION = '1.25.2'; // x=production-only, y=significant additions/subtractions, z=tweaks
+const VERSION = '1.29.1'; // x=production-only, y=significant additions/subtractions, z=tweaks
 const FEE_MAKER_PCT = 0.02, FEE_TAKER_PCT = 0.055; // Bybit base-tier linear perp rates (%)
 
 // ── HMAC-SHA256 signing ──
@@ -1396,7 +1396,7 @@ function psycho() { return {
     damaEnabled: false,
     damaResetHours: 6,
     opBalanceEnabled: true,
-    opBalance: 250,
+    opBalance: 500,
     opBalanceBufferPct: 1,
     keepOldRecords: true,    // trade history: roll up by age instead of by count
     keepRecordDays: 7,       // max age (days) of individual trade records when keepOldRecords is on
@@ -1540,12 +1540,6 @@ function psycho() { return {
     await this._ctLoad();
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') this._ctFlush(); });
     window.addEventListener('pagehide', () => this._ctFlush());
-    setInterval(() => {
-      if (!this.cfg.keepOldRecords) return;
-      const before = this.closedTrades;
-      this._compactClosedTrades();
-      if (this.closedTrades !== before) this.persist();
-    }, 10 * 60 * 1000);
     // One-time: WS is the position price feed now; REST polling was the default and ate bandwidth.
     await Promise.resolve();
     this._renderLogs();
@@ -2681,7 +2675,7 @@ function psycho() { return {
       this.closedTrades.splice(this.closedTrades.indexOf(closed), 1);
       this._bumpAbsTab(_absTab);
     }
-    this._compactClosedTrades();
+    this._compactClosedTrades({ onClose: true });
 
     this.positions = this.positions.filter(x => x.id !== pos.id);
     this._cancelWhiplash(pos.id);
@@ -2778,7 +2772,7 @@ function psycho() { return {
       this.closedTrades.splice(this.closedTrades.length - 1, 1);
       this._bumpAbsTab(_absTab);
     }
-    this._compactClosedTrades();
+    this._compactClosedTrades({ onClose: true });
 
     this.positions = this.positions.filter(x => x.id !== pos.id);
     this._cancelWhiplash(pos.id);
@@ -3023,7 +3017,7 @@ function psycho() { return {
                   this.closedTrades.splice(this.closedTrades.length - 1, 1);
                   this._bumpAbsTab(_absTabGap);
                 }
-                this._compactClosedTrades();
+                this._compactClosedTrades({ onClose: true });
               }
               this.positions = this.positions.filter(x => x.id !== pos.id);
               _closingIds.delete(pos.id);
@@ -3492,7 +3486,10 @@ function psycho() { return {
   },
 
   // ── Period rollup — compacts oldest individual trades when cap is hit ──
-  _compactClosedTrades() {
+  // opts.onClose = true only when a trade has just closed. In Keep Old Records (age) mode the
+  // roll-up runs ONLY then, and folds just the single oldest expired record into the Period Rollup.
+  // Loads, imports, timers and the force-rollup flush never age-roll anything.
+  _compactClosedTrades(opts) {
     // Finalize orphaned absorption tabs — open tabs whose position no longer exists
     const now = Date.now();
     const _orphans = [];
@@ -3514,12 +3511,18 @@ function psycho() { return {
       // Records without a timestamp (pre-timestamp era) have unknown age and count as old.
       const days   = Math.min(365, Math.max(1, Number(this.cfg.keepRecordDays) || 7));
       const cutoff = now - days * 86400000;
+      if (!opts || !opts.onClose) return;   // age roll-up is close-driven only
       const isGone = t => (t.reason === 'rollup' || (t.reason !== 'period-rollup' && !(t.reason === 'absorption' && t.isOpen))) && (t.closedAt || 0) < cutoff;
-      toCompact = individuals.filter(isGone);
-      const oldForce = this.closedTrades.filter(t => t.reason === 'rollup' && isGone(t));
-      if (!toCompact.length && !oldForce.length) return;
-      aggregated = [...this.closedTrades.filter(t => t.reason === 'period-rollup'), ...oldForce];
-      toKeep = this.closedTrades.filter(t => t.reason !== 'period-rollup' && !(t.reason === 'absorption' && t.isOpen) && !isGone(t));
+      // One record per close: the single oldest expired entry (individual trade or force rollup).
+      let victim = null;
+      for (const t of this.closedTrades) {
+        if (!isGone(t)) continue;
+        if (!victim || (t.closedAt || 0) < (victim.closedAt || 0)) victim = t;
+      }
+      if (!victim) return;
+      toCompact  = victim.reason === 'rollup' ? [] : [victim];
+      aggregated = [...this.closedTrades.filter(t => t.reason === 'period-rollup'), ...(victim.reason === 'rollup' ? [victim] : [])];
+      toKeep = this.closedTrades.filter(t => t.reason !== 'period-rollup' && !(t.reason === 'absorption' && t.isOpen) && t !== victim);
     } else {
       if (individuals.length <= KEEP && this.closedTrades.length <= 200) return;
       toKeep    = individuals.slice(-KEEP);
