@@ -10,7 +10,7 @@ On a phone or narrow window, you get four tabs at the top: **CONFIG** (gear), **
 
 On a desktop-sized window, the tabs disappear and three buttons show up in the top-right corner instead: **CONFIG**, **TRADES**, **LOG**, with the same icons as the tabs. These control two side panels that flank a permanent center column — **Open Positions** always sits in the middle and never moves.
 
-Here's how the side panels work: the first panel you open takes the left slot, the second takes the right slot. Open a third, and it bumps whichever panel is in the left slot; open a fourth, and it bumps the right one. The pattern repeats — left, right, left, right — forever. Click an already-open panel's button again and it closes, handing its space back to the center column.
+Here's how the side panels work: the left slot is always preferred. A newly opened panel takes the left slot if it is free, otherwise the right slot. If both are taken, it replaces the left one. Click an already-open panel's button again and it closes, handing its space back to the center column.
 
 By default, Config sits on the left and Log sits on the right, with Trades tucked away until you ask for it.
 
@@ -94,7 +94,9 @@ with no DCA or AMa orders make no such checks at all.
 commits, **on by default** ($500). Usage is the sum of three things: margin in
 open positions, margin in resting conditional orders (DCA and AMa), and
 unrealized losses. Profit never offsets it. The buffered ceiling is the
-balance minus the buffer (1% by default).
+balance minus the buffer (10% by default, so $450 on $500). The buffer only sets
+where adds start being shrunk or held and where Scaling Down starts. It never
+triggers a bail; only the Operational Balance itself does.
 
 - **New entries:** a scan stops opening once a new position (base order, Add1
   and the full AMa ladder) wouldn't fit under the ceiling.
@@ -103,13 +105,17 @@ balance minus the buffer (1% by default).
   shrunk add falls below the exchange's minimum order size, the stage is held
   and retried every 30 seconds instead of placing a dust order. A held stage
   shows **Bal. Excd** on the position card, compact tile and CONDITIONALS panel.
-- **Balance bail:** if usage goes over the Operational Balance itself (not the
-  buffered ceiling), the scan is switched off and every position is closed at
-  market. This applies even while the scan is stopped.
+- **Losses in the buffer:** if net unrealized losses push usage over the buffered
+  ceiling, Scaling Down closes positions until usage is back under it. It never
+  trims your last open position this way.
+- **Balance bail:** only if usage is still over the Operational Balance after
+  Scaling Down has done what it can (or with Scaling Down off, as soon as it goes
+  over). The scan is switched off and every position is closed at market. This
+  applies even while the scan is stopped.
 
 - *Operational Balance* — the ceiling, in dollars. Toggle off to disable
   and let DCA escalate unbounded instead.
-- *Buffer* — how far under the ceiling a shrunk add targets, as a percent (default 1, range 0.1–10).
+- *Buffer* — how far under the Operational Balance entries, DCA adds and Scaling Down hold usage, as a percent (default 10, range 0.1–10).
 
 Help-text wording (behind the **?** buttons) throughout this section is bot-specific: Chaser's copy describes long-side mechanics (adds trigger below entry, AMa scales into price rises), Winter's describes the short-side mirror — cleaned up after some leftover short-biased phrasing survived Chaser's initial port.
 
@@ -189,7 +195,9 @@ With the defaults, a close that hasn't filled after ten limit tries (about 100 s
 
 ### Bot Controls
 
-- **START SCAN / STOP SCAN** — starts or stops the scanning loop. Disabled for live mode until an API key and secret are entered.
+- **Scaling Down** (under Operational Balance Cap, on by default) — closes positions at market in two cases: when a DCA on an open position would be shrunk or paused (it closes others until the add fits at full size), and when losses push usage into the buffer (it closes until usage is back under the buffered ceiling). **Best positions first** (default) starts with the highest uPnL and moves on to losers from the smallest loss; **Worst positions first** starts with the largest loss. If closing everything else still wouldn't make a DCA fit, nothing is closed for it. New entries are then blocked until usage, plus every queued next DCA, leaves room for a new one. These closes show as `trim` in Trades.
+- **Cap usage** — the Conditionals header in Stats shows current and peak usage: open margin, resting conditionals and net unrealized loss. Clear Stats resets the peak.
+- **START SCAN / STOP SCAN** — starts or stops the scanning loop, meaning new entries. While the app is open, open positions are still watched and, in live mode, synced with the exchange whether or not the scan is running. Disabled for live mode until an API key and secret are entered.
 - **SCAN NOW** — forces an immediate scan cycle without waiting for the interval. Only available while the bot is running.
 
 ---
@@ -237,7 +245,15 @@ A small **Peng Protocol 2026** watermark sits centered at the bottom of the Posi
 
 A running history of closed trades, most recent first. Trades from the same batch event get grouped into rollup cards (Period Rollup, Force Rollup, Swap, Funding, etc.) showing net PnL, win count, average duration, and best/worst performers for that batch, rather than flooding the list with dozens of individual lines. A **CLEAR** button wipes the closed-trade history.
 
-**Search and paging.** A search bar at the top works like **ISOLATE** in the Positions menu: type a ticker and press Enter (or tap ISOLATE) to show only that ticker's trades and the rollups it appears in; tap ✕ CLEAR to go back to everything. To keep the page light, only the first 40 entries are drawn. A **more ▾** line at the bottom, with a count of how many are shown, loads 40 further each time you tap it. Isolating a ticker resets the list to its first 40.
+**Search.** Type in the bar at the top and press Enter (or tap ISOLATE); tap ✕ CLEAR to go back to everything.
+
+- A ticker shows that ticker's trades and the rollups it appears in.
+- `#DCA0`, `#DCA1` and so on show only trades that closed at that DCA stage.
+- `#win` and `#loss` show only positions that closed net positive or net negative. A trade that closed at exactly zero is in neither.
+
+Terms can be combined with spaces (`#DCA2 #loss`), and capitals don't matter. Rollup cards only keep totals for a mix of positions, so `#` searches leave them out.
+
+**Pages.** Each page holds up to 40 entries, newest first. The **▲** and **▼** buttons above and below the list move to newer or older pages, and each only shows when there is a page in that direction. A new search starts on page 1.
 
 Closed trades are stored in the browser's IndexedDB (not localStorage), separately for pseudo and live mode. Trades saved by older versions in localStorage move across automatically the first time the bot loads. If IndexedDB isn't available in your browser, the bot falls back to localStorage.
 
@@ -265,7 +281,7 @@ In pseudo mode, every close also pays an estimated trading fee, shown as a **Fee
 This is the analytical sidebar — a stack of live-updating panels, followed by the activity log itself.
 
 - **CONDITIONALS** — every position with a pending DCA order: what it's set at, what's queued behind it, and when the next one places.
-- **SESSION** — trade count, wins, losses, net PnL, win rate, force closes for the current session — plus peak and current allocation: your utilized margin adjusted for floating uPnL (a loss deepens it, a profit trims it). Peak tracks the all-time high; current shows where you sit right now. Watch peak allocation for new highs as a read on whether the bot is ever concurrently over-committing.
+- **SESSION** — trade count, wins, losses, net PnL, win rate, force closes for the current session — plus peak and current allocation: your utilized margin adjusted for floating uPnL (a loss deepens it, a profit trims it). Peak tracks the all-time high; current shows where you sit right now. Watch peak allocation for new highs as a read on whether the bot is ever concurrently over-committing. The **Session** timer underneath starts at your first START SCAN and keeps counting while you hold positions, including time with the app closed. It halts after 2 Scan Intervals with no positions, no scans and no closes, works out that point afterwards if the app was asleep, and carries on when activity resumes. The circular-arrow button beside it (which restarts it from zero), Clear Stats or CLEAR ALL reset it. Each mode, pseudo and live, has its own.
 - **OPEN NOW** — your best and worst position by uPnL, and whichever position has DCA'd the furthest.
 - **ACTIVITY LOG** — the full scrolling event log: every open, close, DCA fire, funding settlement, and warning, timestamped.
 
@@ -314,7 +330,7 @@ not itself an indication that anything urgent went wrong.
 
 In live mode the app reads the whole book from Bybit twice per scan cycle: once just before the scan and once just after it. It does not poll in between. Take-profits, stop-losses and DCA fills that happen on the exchange are therefore reconciled at the next boundary, at most one Scan Interval later. In the meantime the position card can show stale size or entry, and the closed trade appears when the sync catches it. Closes the app sends itself, and DCA/AMa fills once price reaches the trigger, are noticed immediately.
 
-If the scan is stopped, no sync runs at all, so anything that happens on the exchange while the bot is stopped is picked up the next time you start it.
+With the scan stopped the app keeps syncing, once when it opens and then every Scan Interval. Nothing runs while the app is closed. Browsers only allow the background keepalive to start after you have tapped or pressed a key in the app at least once.
 
 ### DAMa's score isn't the same thing as a position's order count
 
