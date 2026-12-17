@@ -1,10 +1,10 @@
 <!--
-PsychoChaser v1.29.0
+PsychoChaser v1.30.0
 Copyleft 2026 Peng Protocol — PsychoChaser fork of PsychoWinter
 
-v1.29.0 — Buffer defaults to 10%. Losses that push usage into the buffer now trigger Scaling Down; bail only if usage is still over the cap afterwards.
+v1.30.0 — Book Wide scaling down (default): trims one base margin at a time before closing positions. AMa escalation multiplier.
 
-v1.28.1 — Scaling Down is on by default.
+v1.29.0 — Buffer defaults to 10%. Losses that push usage into the buffer now trigger Scaling Down; bail only if usage is still over the cap afterwards.
 
    Licensed under the Apache License, Version 2.0 (the "License");
    you may not use this file except in compliance with the License.
@@ -408,8 +408,13 @@ input[type=text]:focus,input[type=password]:focus{border-color:rgba(0,229,160,.4
               <div class="tog-t" :class="cfg.scaleDownOn?'on':''"><div class="tog-k"></div></div>
               <span class="tog-l">Scaling Down</span>
             </label>
-            <div class="hint" style="margin-top:4px">Closes positions when a DCA would be shrunk or paused, or when losses push usage into the buffer, then blocks new entries until usage comes down.</div>
+            <div class="hint" style="margin-top:4px">Frees margin when a DCA won’t fit or losses reach the buffer, holding new entries.</div>
             <div x-show="cfg.scaleDownOn">
+              <div class="lbl" style="margin-top:6px">Mode</div>
+              <select x-model="cfg.scaleDownMode" :disabled="cfgLocked" @change="persist()" style="background:var(--bg-raised);color:#fff;border:1px solid var(--border-hi);border-radius:3px;padding:4px 7px;font-family:var(--mono);font-size:11px">
+                <option value="book">Book wide</option>
+                <option value="close">Close positions</option>
+              </select>
               <div class="lbl" style="margin-top:6px">Trim from</div>
               <select x-model="cfg.scaleDownOrder" :disabled="cfgLocked" @change="persist()" style="background:var(--bg-raised);color:#fff;border:1px solid var(--border-hi);border-radius:3px;padding:4px 7px;font-family:var(--mono);font-size:11px">
                 <option value="best">Best positions first</option>
@@ -423,10 +428,12 @@ input[type=text]:focus,input[type=password]:focus{border-color:rgba(0,229,160,.4
             <div class="tog-t" :class="cfg.amaEnabled?'on':''"><div class="tog-k"></div></div>
             <span class="tog-l">Anti-Martingale (AMa)</span>
           </label>
-          <div class="hint" style="margin-top:4px">Flat adds as price rises in profit direction. No TP until the final AMa stage. If a DCA triggers (price reverses down), AMa is cancelled and normal TP is set.</div>
+          <div class="hint" style="margin-top:4px">Adds as price rises in profit direction. No TP until the final AMa stage. If a DCA triggers (price reverses down), AMa is cancelled and normal TP is set.</div>
           <div class="lv1" x-show="cfg.amaEnabled">
             <div class="lbl" x-text="(cfg.damaEnabled?'Max ':'')+'AMa Orders'+(cfg.damaEnabled?' (cap)':'')"></div>
             <input type="number" min="1" max="30" step="1" x-model.number="cfg.amaStages" :disabled="cfgLocked" @change="persist()" style="background:var(--bg-raised);color:#fff;border:1px solid var(--border-hi);border-radius:3px;padding:4px 7px;font-family:var(--mono);font-size:12px;width:60px">
+            <div class="lbl" style="margin-top:6px">Escalation Multiplier</div>
+            <input type="number" min="1" max="3" step="0.1" x-model.number="cfg.amaMultiplier" :disabled="cfgLocked" @change="persist()" style="background:var(--bg-raised);color:#fff;border:1px solid var(--border-hi);border-radius:3px;padding:4px 7px;font-family:var(--mono);font-size:12px;width:60px">
             <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border)">
               <label class="tog" @click.prevent="if(!cfgLocked){cfg.damaEnabled=!cfg.damaEnabled;persist()}">
                 <div class="tog-t" :class="cfg.damaEnabled?'on':''"><div class="tog-k"></div></div>
@@ -460,11 +467,11 @@ input[type=text]:focus,input[type=password]:focus{border-color:rgba(0,229,160,.4
             </template>
             <div style="font-family:var(--mono);font-size:9px;color:var(--text-lo);margin-top:6px;display:flex;justify-content:space-between">
               <span>Total notional (all stages):</span>
-              <span style="color:var(--warn)" x-text="'$'+(cfg.minNotional*(Math.max(1,cfg.amaStages||7)+1)).toFixed(2)"></span>
+              <span style="color:var(--warn)" x-text="'$'+_amaTotal().toFixed(2)"></span>
             </div>
             <div style="font-family:var(--mono);font-size:9px;color:var(--text-lo);display:flex;justify-content:space-between">
               <span>Total margin (all stages):</span>
-              <span style="color:var(--ice)" x-text="'$'+(cfg.minNotional*(Math.max(1,cfg.amaStages||7)+1)/cfg.leverage).toFixed(2)"></span>
+              <span style="color:var(--ice)" x-text="'$'+(_amaTotal()/cfg.leverage).toFixed(2)"></span>
             </div>
             </div>
             </div>
@@ -1218,7 +1225,7 @@ input[type=text]:focus,input[type=password]:focus{border-color:rgba(0,229,160,.4
 </div><!-- end .main -->
 
 <script>
-const VERSION = '1.29.0'; // x=production-only, y=significant additions/subtractions, z=tweaks
+const VERSION = '1.30.0'; // x=production-only, y=significant additions/subtractions, z=tweaks
 const FEE_MAKER_PCT = 0.02, FEE_TAKER_PCT = 0.055; // Bybit base-tier linear perp rates (%)
 
 // ── HMAC-SHA256 signing ──
@@ -1428,12 +1435,14 @@ function psycho() { return {
     dcaDelayMult:     5,    // DCA delay in minutes = filled stage number × this
     amaEnabled: false,
     amaStages: 7,
+    amaMultiplier: 1,        // AMa stage n notional = base × this^n
     damaEnabled: false,
     damaResetHours: 6,
     opBalanceEnabled: true,
     opBalance: 500,
     opBufferPct: 10,
     scaleDownOn: true,
+    scaleDownMode: 'book',   // 'book' = trim one base margin at a time first, 'close' = close positions
     scaleDownOrder: 'best', // 'best' = trim highest uPnL first, 'worst' = lowest first
     keepOldRecords: true,    // trade history: roll up by age instead of by count
     keepRecordDays: 7,       // max age (days) of individual trade records when keepOldRecords is on
@@ -1928,7 +1937,7 @@ function psycho() { return {
       const finalTp = isFinal ? this.snapPrice(price * (1 + (pct + 4) / 100), instr) : null;
       return {
         label: 'AMa' + (i + 1), stage: i + 1,
-        price: amaPrice, qty: this.snapQty(this.cfg.minNotional / amaPrice, instr),
+        price: amaPrice, qty: this.snapQty(this._amaNotional(i) / amaPrice, instr),
         filled: false, filledAt: null, isFinal, finalTp,
       };
     }) : null;
@@ -2106,7 +2115,7 @@ function psycho() { return {
       const finalTp = isFinal ? this.snapPrice(fillPrice * (1 + (pct + 4) / 100), instr) : null;
       return {
         label: 'AMa' + (i + 1), stage: i + 1,
-        price: amaPrice, qty: this.snapQty(this.cfg.minNotional / amaPrice, instr),
+        price: amaPrice, qty: this.snapQty(this._amaNotional(i) / amaPrice, instr),
         filled: false, filledAt: null, isFinal, finalTp,
       };
     }) : null;
@@ -3180,7 +3189,7 @@ function psycho() { return {
     const lev = this.cfg.leverage || 1;
     let need = this.cfg.minNotional / lev;
     if (!this.cfg.firstOrderDelay && this.cfg.dcaStages > 0) need += this.cfg.minNotional * this.cfg.dcaMultiplier / lev;
-    if (this.cfg.amaEnabled) need += this._damaOrderCount() * this.cfg.minNotional / lev;
+    if (this.cfg.amaEnabled) for (let i = 0; i < this._damaOrderCount(); i++) need += this._amaNotional(i) / lev;
     return need;
   },
 
@@ -3222,6 +3231,87 @@ function psycho() { return {
     return margin + this._pendingMargin(null, list) + Math.max(0, -upnl);
   },
 
+  // ── Book Wide ──
+  // The position as it would look after giving up one base margin, or null if it can't.
+  _cutView(p) {
+    const q = this.cfg.minNotional / p.entryPrice, rest = p.totalSize - q;
+    if (rest * p.entryPrice < this.cfg.minNotional * 0.9) return null; // always keeps one base margin
+    const f = rest / p.totalSize;
+    return { ...p, totalSize: rest, margin: p.margin * f, upnl: (p.upnl || 0) * f };
+  },
+
+  // Reduce-only trim of one base margin. Returns false if nothing was reduced.
+  async _cutPosition(p) {
+    if (_closingIds.has(p.id)) return false;
+    _closingIds.add(p.id);
+    try {
+      const instr = await this.getInstrInfo(p.symbol);
+      if (!instr) return false;
+      const q = this.snapQty(this.cfg.minNotional / p.entryPrice, instr);
+      if (!(q > 0) || q < instr.minQty || q * p.markPrice < (instr.minOrderAmt || 0) || q >= p.totalSize) return false;
+      let done = q, exit = p.markPrice;
+      if (p._live) {
+        const size = async () => {
+          const r = await this.liveApiCall('/v5/position/list', { category:'linear', symbol:p.symbol });
+          return parseFloat((r?.list || []).find(x => x.symbol === p.symbol && x.side === 'Buy' && parseFloat(x.size) > 0)?.size || 0);
+        };
+        const before = await size();
+        if (before <= q) return false;
+        await this.livePlaceOrder({ symbol:p.symbol, side:'Sell', orderType:'Market', qty:String(q), timeInForce:'IOC', reduceOnly:true });
+        await new Promise(r => setTimeout(r, 2000));
+        done = before - await size();
+        if (!(done > 0)) return false;
+        exit = (await this._fetchFreshPrice(p.symbol)) || exit;
+      }
+      const fee = this._estTradeFee(p, exit, done);
+      const pnl = (exit - p.entryPrice) * done - fee;
+      const f = Math.max(0, p.totalSize - done) / p.totalSize;
+      p.totalSize *= f;
+      p.margin = p.entryPrice * p.totalSize / p.leverage;
+      p.upnl = (p.upnl || 0) * f;
+      p._cutPnl = (p._cutPnl || 0) + pnl;
+      this.sess.pnl = parseFloat((this.sess.pnl + pnl).toFixed(6));
+      let tab = this.closedTrades.find(t => t.id === 'absorption_' + p.id);
+      if (!tab) {
+        tab = { id:'absorption_' + p.id, reason:'absorption', symbol:p.symbol, isOpen:true, cuts:[], totalPnl:0, openedAt:p.openedAt, entryPrice:p.entryPrice, origEntryPrice:p._origEntryPrice ?? p.entryPrice };
+        this.closedTrades.push(tab);
+      }
+      tab.cuts.push({ t:Date.now(), qty:done, price:exit, pnl, fee });
+      tab.totalPnl = parseFloat((tab.totalPnl + pnl).toFixed(6));
+      tab.dcaStage = p.dcaStage;
+      tab.closedAt = Date.now();
+      this._bumpAbsTab(tab);
+      this.acct.upnl = this.positions.reduce((s, x) => s + (x.upnl || 0), 0);
+      this.log(`✂️ Scaling down: trimmed ${p.symbol.replace('USDT','')} (${pnl >= 0 ? '+' : ''}${pnl.toFixed(3)})`, 'warn');
+      return true;
+    } catch(e) {
+      this.log(`${p.symbol}: trim failed — ${e.message}`, 'error');
+      return false;
+    } finally { _closingIds.delete(p.id); }
+  },
+
+  // The next position worth trimming, skipping those where a trim wouldn't lower usage.
+  _nextCut(skip, excludeId = null) {
+    if (this.cfg.scaleDownMode === 'close') return null;
+    const used = this._usedBy(this.positions);
+    return this._trimCandidates(excludeId).find(p => {
+      const v = !skip.has(p.id) && this._cutView(p);
+      return v && this._usedBy(this.positions.map(x => x === p ? v : x)) < used;
+    });
+  },
+
+  // Round robin, one trim per position per pass, until done() or nothing can be reduced.
+  async _bookCuts(done, excludeId = null) {
+    const failed = new Set(), round = new Set();
+    while (!done()) {
+      let p = this._nextCut(new Set([...failed, ...round]), excludeId);
+      if (!p && round.size) { round.clear(); p = this._nextCut(failed, excludeId); }
+      if (!p) return;
+      if (await this._cutPosition(p)) { round.add(p.id); this.scaleHold.slots++; }
+      else failed.add(p.id);
+    }
+  },
+
   // Closes trim positions under an entry hold. run() is given the close function.
   async _trim(run) {
     this._scalingDown = true;
@@ -3254,8 +3344,9 @@ function psycho() { return {
       if (used <= ceiling) return null;
       return this._trimCandidates().find(c => !tried.has(c.id) && this._usedBy(this.positions.filter(p => p !== c)) < used);
     };
-    if (!next()) return;
+    if (!next() && !(this._usedBy(this.positions) > ceiling && this._nextCut(tried))) return;
     await this._trim(async close => {
+      await this._bookCuts(() => this._usedBy(this.positions) <= ceiling);
       for (let c = next(); c; c = next()) { tried.add(c.id); await close(c, 'to get cap usage back under the buffer'); }
     });
   },
@@ -3276,6 +3367,7 @@ function psycho() { return {
     }
     if (!fits(keep)) return;
     await this._trim(async close => {
+      await this._bookCuts(() => fits(this.positions), pos.id);
       for (const c of picked) {
         if (fits(this.positions)) break;
         await close(c, `to make room for ${pos.symbol.replace('USDT','')} ${add.label}`);
@@ -3395,6 +3487,15 @@ function psycho() { return {
     return rows;
   },
 
+  _amaNotional(i) {
+    return this.cfg.minNotional * Math.pow(this.cfg.amaMultiplier || 1, i + 1);
+  },
+  _amaTotal() {
+    let t = this.cfg.minNotional;
+    for (let i = 0; i < Math.max(1, this.cfg.amaStages || 7); i++) t += this._amaNotional(i);
+    return t;
+  },
+
   amaLadder() {
     const n   = this.cfg.minNotional;
     const lev = this.cfg.leverage;
@@ -3403,8 +3504,9 @@ function psycho() { return {
     let cumNotional = n;
     const rows = [{ label:'Entry', trigger:'Market', notional:n, margin:n/lev, cumNotional }];
     for (let i = 0; i < levels.length; i++) {
-      cumNotional += n;
-      rows.push({ label:'AMa'+(i+1), trigger:'+'+levels[i]+'%', notional:n, margin:n/lev, cumNotional });
+      const an = this._amaNotional(i);
+      cumNotional += an;
+      rows.push({ label:'AMa'+(i+1), trigger:'+'+levels[i]+'%', notional:an, margin:an/lev, cumNotional });
     }
     const tpPct = levels[levels.length - 1] + 4;
     rows.push({ label:'TP', trigger:'+'+tpPct+'%', notional:0, margin:0, cumNotional });
@@ -4407,7 +4509,7 @@ function psycho() { return {
       const recs = result?.list || [];
       if (recs.length === 0) return null;
       const total = recs.reduce((s, r) => s + parseFloat(r.closedPnl || 0), 0);
-      return isNaN(total) ? null : total;
+      return isNaN(total) ? null : total - (pos._cutPnl || 0);
     } catch(e) { return null; }
   },
 
