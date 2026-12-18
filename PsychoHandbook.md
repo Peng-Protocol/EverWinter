@@ -71,10 +71,10 @@ Governs what happens when a position moves against you.
 | Delay Multiplier | Minutes of DCA delay per stage: once a stage fills, the next one is placed after *filled stage × multiplier* minutes (default 5, range 1–240, so 5, 10, 15…). First Order Delay counts as stage 1. A queued stage that price has already passed is bumped 3% and retried after *attempts × multiplier* minutes. A change applies to timers started afterwards. |
 | Force Close | A hard time limit, 6–72 hours (default 48). Any position still open past it is closed regardless of anything else. |
 | First Order Delay | A sub-feature of DCA Delay, **off by default**. Normally Add1 rests on the book from the moment a position opens, and only later stages wait on the DCA delay. With this on, Add1 is held back too: it is not placed until price has blown through its trigger. The stage 1 delay count then starts, and when it settles Add1 is placed at the price of that moment (3% beyond it, never nearer than the original trigger), with the later stages shifted by the same ratio so the ladder keeps its shape. While it waits, Add1 shows as queued on the position card. Locked while the bot runs. |
-| Anti-Martingale (AMa) | An alternate laddering mode — adds as price falls, no take-profit until the final AMa stage. If the price reverses and a normal DCA add fires instead, AMa cancels and the position falls back to a regular take-profit. In live mode, every AMa stage is placed as a resting order on the exchange the moment the position opens, rather than one at a time — the whole ladder is meant to keep working even if the app is closed, since any stage can be the one that fires next. |
+| Anti-Martingale (AMa) | An alternate laddering mode — adds as price falls, no take-profit until the final AMa stage. If the price reverses and a normal DCA add fires instead, AMa cancels and the position falls back to a regular take-profit. In live mode, only the next AMa stage rests on the exchange; claiming a stage arms the next one one ladder step from the current price (not from the entry), so unplaced stages don't hold Operational Balance. The next stage is armed when the app sees the fill, so a closed app can miss it. |
 | ↳ AMa Orders | How many AMa stages to build. A plain numeric field (default 7) — with DAMa off, this is just the fixed order count for every new position. With DAMa on, it becomes the cap DAMa's score scales up toward, so a hot streak can't pile up an unreasonable number of resting exchange orders. |
 | ↳ Escalation Multiplier | Sizes each AMa stage as Base Notional × multiplier^stage, like the DCA multiplier. Default 1x keeps the adds flat; DAMa uses it too. |
-| ↳ Dynamic Anti-Martingale (DAMa) | A sub-toggle under AMa. Instead of always building the full ladder, the order count for a new position tracks a running streak score: +1 per profitable close, −1 per loss, floored at 1. The score is global across the whole bot instance (not per-symbol), and only ever decides the count at the moment a position opens — positions already running are never resized. If nothing closes for a configurable idle window (default 6h), the score resets to 1. |
+| ↳ Dynamic Anti-Martingale (DAMa) | A sub-toggle under AMa. Instead of always building the full ladder, the order count for a new position tracks a running streak score: +1 per AMa win, −1 per AMa loss, floored at 1. Closes that aren't on the AMa take-profit are ignored. The score is global across the whole bot instance (not per-symbol), and only ever decides the count at the moment a position opens — positions already running are never resized. If no AMa close happens for a configurable idle window (default 6h), the score resets to 1. |
 
 Under the AMa settings, the **AMa Ladder** table (behind its own chevron) lays out each AMa stage the same way the DCA Ladder does.
 
@@ -100,7 +100,8 @@ where adds start being shrunk or held and where Scaling Down starts. It never
 triggers a bail; only the Operational Balance itself does.
 
 - **New entries:** a scan stops opening once a new position (base order, Add1
-  and the full AMa ladder) wouldn't fit under the ceiling.
+  and the first AMa stage) wouldn't fit under the ceiling.
+- **Bail for room:** if a scan is blocked by the ceiling while total uPnL is positive, the best-PnL position is closed at market, then the next best, until a new entry fits or total uPnL is no longer positive.
 - **DCA adds:** every stage is checked before it's placed. If the full stage
   would cross the ceiling, it's shrunk to land just under it. If even a
   shrunk add falls below the exchange's minimum order size, the stage is held
@@ -251,11 +252,9 @@ A running history of closed trades, most recent first. Trades from the same batc
 - A ticker shows that ticker's trades and the rollups it appears in.
 - `#DCA0`, `#DCA1` and so on show only trades that closed at that DCA stage.
 - `#win` and `#loss` show only positions that closed net positive or net negative. A trade that closed at exactly zero is in neither.
-- `#AMa1`, `#AMa2` and so on show only trades whose highest AMa stage was that number. Add `#AMa` to keep the ones that closed with AMa (the AMa take-profit), or `#DCa` to keep the ones that reached that AMa stage and then closed with DCA because a DCA triggered and took over. `#AMa2 #AMa` and `#AMa2 #DCa` therefore split the AMa2 trades by how they ended. `#AMa` or `#DCa` on their own work too, across every AMa stage. A trade that never reached an AMa stage is in none of these.
+- `#AMa1`, `#AMa2` and so on show only trades whose highest AMa stage was that number. Add `#AMa` to keep the ones that closed with AMa, or `#DCa` to keep the ones that reached that AMa stage but closed with DCA. `#AMa2 #AMa` and `#AMa2 #DCa` split the AMa2 trades that way. Either one also works on its own, across all AMa stages.
 
 Terms can be combined with spaces (`#DCA2 #loss`), and capitals don't matter. Rollup cards only keep totals for a mix of positions, so `#` searches leave them out.
-
-**AMa line.** A trade card that had AMa adds filled shows an `AMa` line under the `DCA` line, listing the price of each AMa add in the same way (`AMa 0.4120 · 0.4075 · 0.4031`). The `DCA` line lists only the DCA fills. Trades with no AMa adds don't show the line.
 
 **Pages.** Each page holds up to 40 entries, newest first. The **▲** and **▼** buttons above and below the list move to newer or older pages, and each only shows when there is a page in that direction. A new search starts on page 1.
 
@@ -274,7 +273,7 @@ over the position's life — shown separately, not added into the headline
 number, since the two are tracked independently and aren't meant to be
 reconciled against each other.
 
-Each card also carries a **DCA** line listing the price of every DCA (and AMa) fill the position went through, in order. In pseudo mode these are the ladder trigger prices; in live mode they are the exchange's average fill prices. Positions that predate fill recording show their ladder trigger prices instead.
+Each card also carries a **DCA** line listing the price of every DCA fill the position went through, in order, and, for positions that had AMa adds, an **AMa** line right under it listing the price of every AMa fill the same way. The DCA line shows only DCA fills and the AMa line only AMa fills; a line is left out when there is nothing to list. In pseudo mode these are the ladder trigger prices; in live mode they are the exchange's average fill prices. Positions that predate fill recording show their ladder trigger prices instead.
 
 In pseudo mode, every close also pays an estimated trading fee, shown as a **Fees (est.)** line on the card and already subtracted from the headline net PnL. The entry is charged at the lower maker rate and the exit at the higher taker rate. Roughly one close in three is hit with a random 2–3× multiplier, and that chance of a heavier hit grows as your session win rate climbs. This is deliberate: a paper book that pays only flat fees flatters itself, and the multiplier keeps the sim closer to what live fills actually cost. Treat a pseudo result as credible only after fees. Live closes show no estimate, because the exchange charges the real fee.
 
@@ -284,7 +283,7 @@ In pseudo mode, every close also pays an estimated trading fee, shown as a **Fee
 
 This is the analytical sidebar — a stack of live-updating panels, followed by the activity log itself.
 
-- **CONDITIONALS** — every position with a pending DCA order: what it's set at, what's queued behind it, and when the next one places.
+- **CONDITIONALS** — every position with a pending DCA order or an AMa ladder: what it's set at, what's queued behind it, and when the next one places. AMa positions list first with their unlocked stage (AMa 2/7) and next AMa order. Inside the dropdown, a row of tall blocks shows how many positions sit at each DCA level and, below it in green, each AMa level. A block lights up when a position sits there, brighter the more it holds; empty levels stay hollow. The summary's common line shows the most common DCA stage or the most common AMa stage, whichever leads.
 - **SESSION** — trade count, wins, losses, net PnL, win rate, force closes for the current session — plus peak and current allocation: your utilized margin adjusted for floating uPnL (a loss deepens it, a profit trims it). Peak tracks the all-time high; current shows where you sit right now. Watch peak allocation for new highs as a read on whether the bot is ever concurrently over-committing. The **Session** timer underneath starts at your first START SCAN and keeps counting while you hold positions, including time with the app closed. It halts after 2 Scan Intervals with no positions, no scans and no closes, works out that point afterwards if the app was asleep, and carries on when activity resumes. The circular-arrow button beside it (which restarts it from zero), Clear Stats or CLEAR ALL reset it. Each mode, pseudo and live, has its own.
 - **OPEN NOW** — your best and worst position by uPnL, and whichever position has DCA'd the furthest.
 - **ACTIVITY LOG** — the full scrolling event log: every open, close, DCA fire, funding settlement, and warning, timestamped.
@@ -338,7 +337,7 @@ With the scan stopped the app keeps syncing, once when it opens and then every S
 
 ### DAMa's score isn't the same thing as a position's order count
 
-Once DAMa is on, the score shown in Config is a *live, constantly moving* number — it changes on every close, anywhere in the book. A specific open position's actual AMa order count, on the other hand, was locked in the instant that position opened and never changes again, even if the score moves wildly afterward. So it's normal (and not a bug) to see the Config panel's "next open uses N orders" figure disagree with the pill count on a position that's been open a while — the position is showing what the score *was* when it opened, not what it is now.
+Once DAMa is on, the score shown in Config is a *live, constantly moving* number — it changes on every AMa close, anywhere in the book. A specific open position's actual AMa order count, on the other hand, was locked in the instant that position opened and never changes again, even if the score moves wildly afterward. So it's normal (and not a bug) to see the Config panel's "next open uses N orders" figure disagree with the pill count on a position that's been open a while — the position is showing what the score *was* when it opened, not what it is now.
 
 This also means a position opened right at a high streak keeps its larger order count even if the streak immediately resets to 1 afterward (idle timeout, a loss, etc.) — and conversely, a position opened at the score's floor of 1 stays a single-order AMa position for its whole life, even if the book goes on a long winning streak right after.
 

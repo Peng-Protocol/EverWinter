@@ -1,10 +1,10 @@
 <!--
-PsychoWinter v1.34.1
+PsychoWinter v1.35.2
 Copyleft 2026 Peng Protocol — PsychoWinter fork
 
-v1.34.1 — Trades: AMa line lists the AMa fill prices (like the DCA line); DCA line no longer mixes them in.
+v1.35.2 — CONDITIONALS: level blocks sit in a horizontal row and light up where positions are.
 
-v1.34.0 — Trades: AMa line on PnL cards; search #AMa[n] with #AMa (closed with AMa) / #DCa (reached AMa, closed with DCA).
+v1.35.1 — CONDITIONALS: common line shows DCA or AMa, level counts moved into the dropdown as blocks; AMa stages are placed relative to the current price when armed.
 
    Licensed under the Apache License, Version 2.0 (the "License");
    you may not use this file except in compliance with the License.
@@ -438,7 +438,7 @@ input[type=text]:focus,input[type=password]:focus{border-color:rgba(255,32,64,.4
                 <div class="tog-t" :class="cfg.damaEnabled?'on':''"><div class="tog-k"></div></div>
                 <span class="tog-l">Dynamic Anti-Martingale (DAMa)</span>
               </label>
-              <div class="hint" style="margin-top:4px">Order count tracks a win/loss streak instead of always using the max — +1 order per profitable close, -1 per loss, floor of 1. Only affects new positions.</div>
+              <div class="hint" style="margin-top:4px">Order count tracks an AMa win/loss streak instead of always using the max — +1 order per AMa win, -1 per AMa loss, floor of 1. Other closes are ignored. Only affects new positions.</div>
               <div class="lv1" x-show="cfg.damaEnabled">
                 <div class="lbl">Reset After <b x-text="(cfg.damaResetHours??6)+'h'"></b> Idle</div>
                 <input type="range" min="1" max="48" step="1" x-model.number="cfg.damaResetHours" :disabled="cfgLocked" @change="persist()">
@@ -1070,16 +1070,24 @@ input[type=text]:focus,input[type=password]:focus{border-color:rgba(255,32,64,.4
       open: false,
       get rows(){
         return positions.filter(p=>{
-          return p.orders?.some(o=>o.type==='cond'&&!o.filled) || p._dcaDelayQueue?.length>0;
+          return p.orders?.some(o=>o.type==='cond'&&!o.filled) || p._dcaDelayQueue?.length>0 || (p._amaActive&&!p._amaCancelled);
         }).map(p=>{
           const activeCond = p.orders?.find(o=>o.type==='cond'&&!o.filled);
           const nextQueued = p._dcaDelayQueue?.[0]||null;
-          return { sym:p.symbol.replace('USDT',''), activeCond, nextQueued, nextAt:p._nextDcaPlaceAt||null, capped:_isBalCapped(p), queueLen:(p._dcaDelayQueue||[]).length, stage:p.dcaStage||0 };
-        });
+          const inAma = !!(p._amaActive&&!p._amaCancelled);
+          const amaNext = inAma ? ((p._amaOrders||[]).find(o=>!o.filled)||null) : null;
+          return { sym:p.symbol.replace('USDT',''), activeCond, nextQueued, nextAt:p._nextDcaPlaceAt||null, capped:_isBalCapped(p), queueLen:(p._dcaDelayQueue||[]).length, stage:p.dcaStage||0, inAma, amaStage:p._amaStage||0, amaTotal:(p._amaOrders||[]).length, amaNext };
+        }).sort((a,b)=>(b.inAma?1:0)-(a.inAma?1:0));
       },
-      get live(){ return this.rows.filter(r=>r.activeCond).length; },
+      get levels(){
+        const d=[],a=[];
+        for(let i=1;i<=(cfg.dcaStages||0);i++) d.push(positions.filter(p=>(p.dcaStage||0)===i).length);
+        if(cfg.amaEnabled) for(let i=1;i<=Math.max(1,cfg.amaStages||7);i++) a.push(positions.filter(p=>p._amaActive&&!p._amaCancelled&&(p._amaStage||0)===i).length);
+        return {d,a};
+      },
+      get live(){ return this.rows.filter(r=>r.activeCond||r.amaNext).length; },
       get pending(){ return this.rows.filter(r=>r.nextAt).length; },
-      get modeStage(){ const r=this.rows; if(!r.length)return '—'; const freq={}; for(const x of r)freq[x.stage]=(freq[x.stage]||0)+1; return Object.entries(freq).sort((a,b)=>b[1]-a[1])[0][0]; }
+      get modeStage(){ const r=this.rows; if(!r.length)return {kind:'DCA',n:'—'}; const freq={}; for(const x of r){const k=(x.inAma?'A':'D')+(x.inAma?x.amaStage:x.stage);freq[k]=(freq[k]||0)+1;} const t=Object.entries(freq).sort((a,b)=>b[1]-a[1])[0][0]; return {kind:t[0]==='A'?'AMa':'DCA',n:t.slice(1)}; }
     }" x-show="rows.length>0||capPeak>0">
       <div class="stat-ttl" style="cursor:pointer;user-select:none" @click="open=!open">
         <div style="display:flex;justify-content:space-between;align-items:center">
@@ -1095,23 +1103,40 @@ input[type=text]:focus,input[type=password]:focus{border-color:rgba(255,32,64,.4
           <span style="color:rgba(240,195,40,.9)" x-text="live+' live'"></span>
           <span style="color:var(--text-lo)"> · </span>
           <span style="color:rgba(255,119,48,.65)" x-text="pending+' pending'"></span>
-          <span style="color:var(--text-lo)"> · common DCA</span>
-          <span style="color:var(--text-mid)" x-text="modeStage"></span>
+          <span style="color:var(--text-lo)" x-text="' · common '+modeStage.kind"></span>
+          <span style="color:var(--text-mid)" x-text="modeStage.n"></span>
         </div>
       </div>
       <div x-show="open" style="font-family:var(--mono);font-size:9px;margin-top:6px">
+        <div x-show="positions.length&&levels.d.length" style="margin-bottom:5px">
+          <div style="display:flex;flex-wrap:wrap;gap:3px">
+            <template x-for="(n,i) in levels.d" :key="i">
+              <div :style="(()=>{const mx=Math.max(1,...levels.d);return n?'border:1px solid rgba(240,195,40,.8);background:rgba(240,195,40,'+(.12+.3*n/mx).toFixed(2)+');color:rgba(240,195,40,1)':'border:1px solid var(--border);background:transparent;color:var(--text-lo)'})()" style="width:22px;height:30px;display:flex;align-items:center;justify-content:center;border-radius:2px;font-weight:700" x-text="n"></div>
+            </template>
+          </div>
+        </div>
+        <div x-show="positions.length&&levels.a.length" style="margin-bottom:5px">
+          <div style="display:flex;flex-wrap:wrap;gap:3px">
+            <template x-for="(n,i) in levels.a" :key="i">
+              <div :style="(()=>{const mx=Math.max(1,...levels.a);return n?'border:1px solid rgba(56,201,103,.8);background:rgba(56,201,103,'+(.12+.3*n/mx).toFixed(2)+');color:var(--profit)':'border:1px solid var(--border);background:transparent;color:var(--text-lo)'})()" style="width:22px;height:30px;display:flex;align-items:center;justify-content:center;border-radius:2px;font-weight:700" x-text="n"></div>
+            </template>
+          </div>
+        </div>
         <div style="display:grid;grid-template-columns:3fr 3fr 3fr 2fr;gap:2px 6px;padding-bottom:4px;border-bottom:1px solid var(--border);color:var(--text-lo);letter-spacing:.5px">
           <span>TICKER</span><span>SET @ PRICE</span><span>QUEUED NEXT</span><span>PLACES IN</span>
         </div>
         <template x-for="r in rows" :key="r.sym">
           <div style="display:grid;grid-template-columns:3fr 3fr 3fr 2fr;gap:2px 6px;padding:3px 0;border-bottom:1px solid rgba(255,255,255,.04);align-items:center">
-            <span style="color:var(--text-hi);font-weight:700" x-text="r.sym"></span>
-            <span :style="r.activeCond?'color:rgba(240,195,40,.9)':'color:var(--text-lo)'"
-                  x-text="r.activeCond?(r.activeCond.label+' @ '+fmtP(r.activeCond.price)):'—'"></span>
+            <span style="color:var(--text-hi);font-weight:700"><span x-text="r.sym"></span><span x-show="r.inAma" style="color:var(--profit);font-weight:400" x-text="' AMa '+r.amaStage+'/'+r.amaTotal"></span></span>
+            <span>
+              <div x-show="r.amaNext" style="color:var(--profit)" x-text="r.amaNext?(r.amaNext.label+' @ '+fmtP(r.amaNext.price)):''"></div>
+              <div :style="r.activeCond?'color:rgba(240,195,40,.9)':'color:var(--text-lo)'"
+                   x-text="r.activeCond?(r.activeCond.label+' @ '+fmtP(r.activeCond.price)):'—'"></div>
+            </span>
             <span :style="r.nextQueued&&!r.activeCond?'color:rgba(255,119,48,.65)':'color:var(--text-lo)'"
                   x-text="r.nextQueued?(r.nextQueued.label+' @ '+fmtP(r.nextQueued.price)+(r.queueLen>1?' +'+(r.queueLen-1)+'…':'')):'—'"></span>
             <span style="color:var(--warn)"
-                  x-text="(()=>{void tick;if(r.capped)return 'Bal. Excd';if(!r.nextAt)return r.activeCond?'live':'—';const ms=Math.max(0,r.nextAt-Date.now());const m=Math.floor(ms/60000);const s=Math.floor((ms%60000)/1000);return m+'m '+String(s).padStart(2,'0')+'s'})()"></span>
+                  x-text="(()=>{void tick;if(r.capped)return 'Bal. Excd';if(!r.nextAt)return (r.activeCond||r.amaNext)?'live':'—';const ms=Math.max(0,r.nextAt-Date.now());const m=Math.floor(ms/60000);const s=Math.floor((ms%60000)/1000);return m+'m '+String(s).padStart(2,'0')+'s'})()"></span>
           </div>
         </template>
       </div>
@@ -1460,7 +1485,7 @@ function psycho() { return {
   sess: { trades:0, wins:0, losses:0, pnl:0, forceClose:0 },
   peakAllocation: 0,
   acct: { upnl: 0 },
-  damaScore:      1,   // DAMa momentum score — 1 win = +1, 1 loss = -1, floors at 1
+  damaScore:      1,   // DAMa momentum score — 1 AMa win = +1, 1 AMa loss = -1, floors at 1
   _damaLastCloseAt: null, // last close timestamp, used for the inactivity reset window
   _instrCache:    {},
   _symbolBanlist: {},
@@ -1829,7 +1854,7 @@ function psycho() { return {
       const price = (await this._fetchFreshPrice(t.symbol)) ?? cachedPrice;
       const before = this.positions.length;
       if (!this.bot.running) break;
-      if (!this._entryFits()) { this.log('🧢 Bal. Excd — no new entries: Operational Balance cap reached', 'warn'); break; }
+      if (!this._entryFits() && !(await this._capBailBest())) { this.log('🧢 Bal. Excd — no new entries: Operational Balance cap reached', 'warn'); break; }
       await this.openShort({ symbol: t.symbol, price, fundingRate: fr, change24h });
       if (this.positions.length > before) opened++;
       await new Promise(r => setTimeout(r, 300));
@@ -2155,13 +2180,9 @@ function psycho() { return {
       const _ok = await this._dcaFinalizeStage(pos, _add1, true);
       if (_ok) await this.livePlaceLadderConditional(pos, _add1);
     }
-    // AMa: unlike DCA (one active order at a time), all 7 stages are placed as
-    // resting conditionals immediately — the whole ladder is meant to survive
-    // independently of the bot, since any of them can fire while price is
-    // falling in the position's favor.
-    if (useAma && amaOrders) {
-      for (const ama of amaOrders) { await this.livePlaceLadderConditional(pos, ama, 2); }
-    }
+    // AMa: only the first stage rests on the exchange. Each claimed stage arms the next
+    // (see the AMa loop), so unplaced stages don't hold Operational Balance.
+    if (useAma && amaOrders) await this.livePlaceLadderConditional(pos, amaOrders[0], 2);
     this._logOpenBatch(sym, candidate.change24h ?? 0, fillPrice);
     this.persist();
   },
@@ -2433,16 +2454,19 @@ function psycho() { return {
         }
       }
 
-      // AMa stage checks. All 7 are placed as resting conditionals upfront for
-      // live positions (see liveOpenShort) — this loop just needs to notice a
-      // fill happened, via execution history, same as the DCA loop above.
+      // AMa stage checks. Live: only the next unfilled stage rests on the exchange; this loop
+      // notices its fill via execution history (like the DCA loop above) and arms the next one.
       if (pos._amaActive && !pos._amaCancelled && pos._amaOrders) {
         const pendingAma = pos._amaOrders.filter(o => !o.filled);
         for (const ama of pendingAma) {
           let fillPrice = null, fillQty = null, fillT = null;
 
           if (pos._live) {
-            if (!ama._orderLinkId) { await this.livePlaceLadderConditional(pos, ama, 2); continue; }
+            if (!ama._orderLinkId) {
+              if (ama !== pos._amaOrders.find(o => !o.filled)) break;   // only the next stage is armed
+              if (!(await this._amaAnchor(pos, ama, mark))) continue;   // placed one step from the current price
+              await this.livePlaceLadderConditional(pos, ama, 2); continue;
+            }
             if (!this._ladderSweepNow && mark > ama.price) continue; // trigger not reached
             const fill = await this.liveCheckLadderFill(pos, ama);
             if (!fill) continue;
@@ -2458,6 +2482,7 @@ function psycho() { return {
           ama.filledAt = now;
           this._recordDcaFill(pos, 'ama', fillPrice, fillQty, fillT || now);
           pos._amaStage = pos._amaOrders.filter(o => o.filled).length;
+          if (!pos._live) { const _nx = pos._amaOrders.find(o => !o.filled); if (_nx) await this._amaAnchor(pos, _nx, mark); }
 
           const addQty = fillQty || 0;
           if (addQty > 0) {
@@ -2740,7 +2765,7 @@ function psycho() { return {
     this.sess.pnl = parseFloat((this.sess.pnl + totalPnl).toFixed(6));
     if (isWin) this.sess.wins++; else this.sess.losses++;
     if (reason === 'force' || reason === 'sl') this.sess.forceClose++;
-    this._damaOnClose(isWin);
+    this._damaOnClose(isWin, reason);
 
     const _closedAt = Date.now();
     this._sessNoteClose(pos._exchClosedAt || _closedAt);
@@ -2846,7 +2871,7 @@ function psycho() { return {
     this.sess.pnl = parseFloat((this.sess.pnl + totalPnl).toFixed(6));
     if (isWin) this.sess.wins++; else this.sess.losses++;
     if (reason === 'force' || reason === 'sl') this.sess.forceClose++;
-    this._damaOnClose(isWin);
+    this._damaOnClose(isWin, reason);
 
     const _closedAt = Date.now();
     this._sessNoteClose(pos._exchClosedAt || _closedAt);
@@ -3091,7 +3116,7 @@ function psycho() { return {
               this.sess.pnl = parseFloat((this.sess.pnl + totalPnl).toFixed(6));
               if (isWin) this.sess.wins++; else this.sess.losses++;
               if (closeReason === 'force' || closeReason === 'sl') this.sess.forceClose++;
-              this._damaOnClose(isWin);
+              this._damaOnClose(isWin, closeReason);
               while (this.closedTrades.some(r => r.closedAt === closedAt)) closedAt++;
               this._sessNoteClose(closedAt);
               if (closeReason === 'force') {
@@ -3170,7 +3195,7 @@ function psycho() { return {
     for (const p of list) {
       const lev = p.leverage || this.cfg.leverage || 1;
       for (const o of (p.orders || [])) if (o.type === 'cond' && !o.filled && o !== excl) m += (o.qty || 0) * o.price / lev;
-      if (p._amaActive && !p._amaCancelled) for (const o of (p._amaOrders || [])) if (!o.filled && o !== excl) m += (o.qty || 0) * o.price / lev;
+      if (p._amaActive && !p._amaCancelled) { const o = (p._amaOrders || []).find(x => !x.filled); if (o && o !== excl) m += (o.qty || 0) * o.price / lev; }
     }
     return m;
   },
@@ -3185,12 +3210,12 @@ function psycho() { return {
     return this.cfg.opBalance * (1 - (this.cfg.opBufferPct ?? 10) / 100);
   },
 
-  // Would a new entry (base order, Add1 and the whole AMa ladder) fit under the buffered ceiling?
+  // Would a new entry (base order, Add1 and the first AMa stage) fit under the buffered ceiling?
   _entryNeed() {
     const lev = this.cfg.leverage || 1;
     let need = this.cfg.minNotional / lev;
     if (!this.cfg.firstOrderDelay && this.cfg.dcaStages > 0) need += this.cfg.minNotional * this.cfg.dcaMultiplier / lev;
-    if (this.cfg.amaEnabled) for (let i = 0; i < this._damaOrderCount(); i++) need += this._amaNotional(i) / lev;
+    if (this.cfg.amaEnabled) need += this._amaNotional(0) / lev;
     return need;
   },
 
@@ -3198,6 +3223,23 @@ function psycho() { return {
     if (!this.cfg.opBalanceEnabled || !(this.cfg.opBalance > 0)) return true;
     if (this.cfg.scaleDownOn && this.scaleHold) return false;
     return this._capUsed() + this._entryNeed() <= this._capCeiling();
+  },
+
+  // Cap blocks a new entry while the book is net in profit: bail the best-PnL position, one at a time, until an entry fits.
+  async _capBailBest() {
+    if (this._capBailing) return false;
+    this._capBailing = true;
+    try {
+      while (this.bot.running && !this._entryFits() && !(this.cfg.scaleDownOn && this.scaleHold)) {
+        if (this.positions.reduce((s, p) => s + (p.upnl || 0), 0) <= 0) break;
+        const best = this.positions.filter(p => (p.upnl || 0) > 0).sort((a, b) => b.upnl - a.upnl)[0];
+        if (!best) break;
+        this.log(`🧢 Bal. Excd — bailing ${best.symbol.replace('USDT','')} (+$${best.upnl.toFixed(2)} uPnL) to make room`, 'warn');
+        await this.closePosition(best, 'bail', best.markPrice || best.entryPrice);
+        if (this.positions.includes(best)) break;
+      }
+    } finally { this._capBailing = false; }
+    return this._entryFits();
   },
 
   // ── Scaling Down ──
@@ -3429,8 +3471,8 @@ function psycho() { return {
   },
 
   // ── DAMa (Dynamic AMa) ──
-  // Score is a global streak counter, not per-symbol: +1 per profitable close,
-  // -1 per losing close, floored at 1. Idle for damaResetHours with no closes
+  // Score is a global streak counter, not per-symbol: +1 per AMa win,
+  // -1 per AMa loss (only closes on the AMa TP count), floored at 1. Idle for damaResetHours with no closes
   // (or literally inactive that whole window — same trigger) snaps it back to 1.
   // The score only ever decides the AMa order count for a position at the
   // moment it opens; positions already running are never touched.
@@ -3460,9 +3502,9 @@ function psycho() { return {
     if (!this.cfg.damaEnabled) return max;
     return Math.max(1, Math.min(this.damaScore || 1, max));
   },
-  // Called from every close path (pseudo, live, and gap-backfill) so the
-  // streak reacts to every trade regardless of how it was closed.
-  _damaOnClose(isWin) {
+  // Called from every close path (pseudo, live, and gap-backfill); only reason 'AMa' moves the score.
+  _damaOnClose(isWin, reason) {
+    if (reason !== 'AMa') return;
     if (!this.cfg.damaEnabled) { this._damaLastCloseAt = Date.now(); return; }
     this._damaCheckReset();
     this.damaScore = Math.max(1, (this.damaScore || 1) + (isWin ? 1 : -1));
@@ -3488,6 +3530,17 @@ function psycho() { return {
     return rows;
   },
 
+  // Re-anchors an AMa stage to the current price when it is armed: one ladder step from now, not a fixed distance from entry.
+  async _amaAnchor(pos, ama, mark) {
+    const instr = await this.getInstrInfo(pos.symbol);
+    if (!instr || !(mark > 0)) return false;
+    const lv = this._amaLevelsForN(pos._amaOrders.length), i = ama.stage - 1;
+    const step = lv[i] - (i ? lv[i - 1] : 0);
+    ama.price = this.snapPrice(mark * (1 - step / 100), instr);
+    ama.qty   = this.snapQty(this._amaNotional(i) / ama.price, instr);
+    if (ama.isFinal) ama.finalTp = this.snapPrice(ama.price * (1 - 4 / 100), instr);
+    return true;
+  },
   _amaNotional(i) {
     return this.cfg.minNotional * Math.pow(this.cfg.amaMultiplier || 1, i + 1);
   },
