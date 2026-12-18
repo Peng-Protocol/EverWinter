@@ -251,8 +251,11 @@ A running history of closed trades, most recent first. Trades from the same batc
 - A ticker shows that ticker's trades and the rollups it appears in.
 - `#DCA0`, `#DCA1` and so on show only trades that closed at that DCA stage.
 - `#win` and `#loss` show only positions that closed net positive or net negative. A trade that closed at exactly zero is in neither.
+- `#AMa1`, `#AMa2` and so on show only trades whose highest AMa stage was that number. Add `#AMa` to keep the ones that closed with AMa (the AMa take-profit), or `#DCa` to keep the ones that reached that AMa stage and then closed with DCA because a DCA triggered and took over. `#AMa2 #AMa` and `#AMa2 #DCa` therefore split the AMa2 trades by how they ended. `#AMa` or `#DCa` on their own work too, across every AMa stage. A trade that never reached an AMa stage is in none of these.
 
 Terms can be combined with spaces (`#DCA2 #loss`), and capitals don't matter. Rollup cards only keep totals for a mix of positions, so `#` searches leave them out.
+
+**AMa line.** A trade card that had AMa adds filled shows an `AMa` line under the `DCA` line, listing the price of each AMa add in the same way (`AMa 0.4120 · 0.4075 · 0.4031`). The `DCA` line lists only the DCA fills. Trades with no AMa adds don't show the line.
 
 **Pages.** Each page holds up to 40 entries, newest first. The **▲** and **▼** buttons above and below the list move to newer or older pages, and each only shows when there is a page in that direction. A new search starts on page 1.
 
