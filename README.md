@@ -104,6 +104,8 @@ Changes take effect immediately and are persisted to localStorage automatically.
 
 The stats panel shows session-level metrics since the page was last loaded or state was cleared.
 
+**Session timer** (PseudoWinter 1.33.0 / PseudoChaser 1.29.0): the age beside the Session title is saved with the bot, so it keeps counting across a stop, a reload and a restart. It restarts only when **Clear Closed Trades** or **Clear All** is used, or when Start (or a wake from a long sleep) finds no scans and no open positions for over **2 scan cycles**. The break is estimated from the last scan time, and the log says whether the session was continued or reset. Session stats (trades, wins, PnL) are separate and reset only on a clear.
+
 | Stat | Meaning |
 |---|---|
 | **Session PnL** | Cumulative realized PnL from all closed trades this session. |
@@ -125,9 +127,9 @@ The stats panel shows session-level metrics since the page was last loaded or st
 
 ### Actions Dropdown
 
-- **Export** — Downloads current bot state (config, positions, closed trades, ban list) as a `.json` file. Breakout's state (`boRedo`, `boClosedMark`, `boGray`, `boWhite`, plus its `boEnabled`, `boTop`, `boBottom`, `boGroups`, `boInvTop`, `boInvBottom`, `boInvDef`, `boScanN`, `boValidH`, `boMaxRetry`, `boMaxBundles` and `boLifeMins` settings; pending bundles and single conds. are in `condOrders`) sits in the config and travels with it.
+- **Export** — Downloads current bot state (config, positions, closed trades, ban list) as a `.json` file. Breakout's state (`boRedo`, `boClosedMark`, `boGray`, `boWhite`, plus its `boEnabled`, `boTop`, `boBottom`, `boGroups`, `boInvTop`, `boInvBottom`, `boInvDef`, `boScanN`, `boValidH`, `boMaxRetry`, `boMaxBundles`, `boLifeMins`, `boPowerScale` and `boGroupSwap` settings; pending bundles and single conds. are in `condOrders`) sits in the config and travels with it.
 - **Import** — Restores state from a previously exported `.json` file: config fields merge field by field and positions are replaced wholesale. A 5s debounce prevents accidental double-imports, and config keys that no longer belong to a loaded feature are dropped. ([more](#general-details))
-- **Clear Closed Trades** — Wipes the closed trades list (the cards in IndexedDB too), resets session stats, and clears the 6hr drawdown/gains-lock rolling PnL windows. Open positions are unaffected.
+- **Clear Closed Trades** — Wipes the closed trades list (the cards in IndexedDB too), resets session stats and the session timer, and clears the 6hr drawdown/gains-lock rolling PnL windows. Open positions are unaffected.
 - **Clear All** — Full reset. All positions, trades, stats, and config are wiped (config reverts to defaults).
 - **Bail All Positions & Cond. Orders** — Cancels every pending cond. order, then closes every open position at the mark price (the **BAIL** badge). Shown whenever a position or a cond. order exists, so pending cond. orders can be bailed with no position open.
 
@@ -153,7 +155,9 @@ The trades panel shows a card for each closed trade, newest first, with a close-
 
 **Roll-up card**: closed trades older than **Keep For** (7 days by default) are compacted into a single roll-up card showing their net PnL, trade count, and the date range they cover; with **Keep Old Records** off, everything past the newest 50 is compacted instead. The roll-up is not a trade — it is a historical summary. In the PnL chart, the roll-up's net value acts as a baseline offset applied to every plotted point. Rolling up is a bump (PseudoWinter 1.31.3 / PseudoChaser 1.27.3): it runs only when a **new** trade closes, and each close pushes **one** card, the oldest one past the limit, into the roll-up card, so a backlog of aged cards drains one close at a time. Loading, importing an export or changing a setting never rolls anything up, so cards that have aged past **Keep For** stay where they are until the next close.
 
-**Paging and search** (PseudoWinter 1.31.3 / PseudoChaser 1.27.3): the list draws the newest **40** cards, and a **more** text button at the bottom of the list adds 40 more per click, labelled with the pages (of 40) still to show (`more · 3 pages left`); it disappears once every card is shown. The roll-up card is the oldest, so it only appears once every individual card is showing. A **search bar** with an **ISOLATE** button sits at the top of the list, just below the header, and scrolls away with the list rather than following it. Type one or more tickers (`ETH`, or `ETHUSDT`; separate several with spaces or commas, e.g. `ETH SOL, BTC`) and press **ISOLATE** or Enter to list only the closes of those tickers, with a line under the bar giving the isolated closes, their wins and losses and their net PnL. A term matches a ticker exactly; only when no ticker matches it exactly does it fall back to a partial match, so `ETH` does not also pull in `ETHFI`. **ISOLATE** with an empty box, or the **✕** button, shows every trade again. The roll-up card is not searchable, and the header counts, session stats and PnL chart always cover every trade. Isolating starts again at 40 cards; the shown count and the filter are view state, not saved, so a reload goes back to the newest 40 with no filter.
+**Paging and search** (PseudoWinter 1.32.0 / PseudoChaser 1.28.0): each page shows up to **40** cards, newest first. A **▼** button below the list goes to the older page and a **▲** button above it to the newer one, each labelled with its destination (`▼ page 2 of 4`) and shown only where that page exists. The roll-up card is the oldest, so it sits on the last page.
+
+A **search bar** with an **ISOLATE** button sits at the top of the list, just below the header, and scrolls away with the list rather than following it. Type one or more tickers (`ETH`, or `ETHUSDT`; separate several with spaces or commas, e.g. `ETH SOL, BTC`) and press **ISOLATE** or Enter to list only the closes of those tickers, with a line under the bar giving the isolated closes, their wins and losses and their net PnL. A term matches a ticker exactly; only when no ticker matches it exactly does it fall back to a partial match, so `ETH` does not also pull in `ETHFI`. **ISOLATE** with an empty box, or the **✕** button, shows every trade again. The roll-up card is not searchable, and the header counts, session stats and PnL chart always cover every trade. Isolating goes back to page 1; the page and the filter are view state, not saved, so a reload shows the newest 40 with no filter.
 
 **PnL chart**: click the **PNL CHART** bar below the header to expand a cumulative PnL line chart, green when the net result is positive and red when negative. It only appears once at least 2 individual trades are closed. ([more](#general-details))
 
@@ -186,7 +190,7 @@ Breakout is the proactive plugin: in each batch it picks tickers and puts a cond
 
 ### Entry
 
-Each scan, while a position slot is free, Breakout fills the free cond. slots: first the tickers [scheduled for another cond.](#retry), then fresh tickers that pass the [filters](#filters), taken from the [groups](#groups), or at random with Groups off. A ticker holds **one** bundle or cond. at a time and takes one of the **Max bundles** (default 30) and one of the host's **Max Cond. Orders** slots, so the smaller free count wins. Per ticker the last 24 closed 1hr candles give the two moves and the order or bundle is placed at the fresh price; the bot's side only decides which way TP and SL point (PseudoChaser TP above, PseudoWinter TP below), so a Chaser buys the dip if a bottom order fills and strength if a top order fills.
+Each scan, while a position slot is free, Breakout fills the free cond. slots: first the tickers [scheduled for another cond.](#retry), then fresh tickers that pass the [filters](#filters), taken from the [groups](#groups), or at random with Groups off. [Power Scaling and Swap weaker](#power-scaling-and-swap-weaker) can reorder those picks and replace resting conds once the slots are full. A ticker holds **one** bundle or cond. at a time and takes one of the **Max bundles** (default 30) and one of the host's **Max Cond. Orders** slots, so the smaller free count wins. Per ticker the last 24 closed 1hr candles give the two moves and the order or bundle is placed at the fresh price; the bot's side only decides which way TP and SL point (PseudoChaser TP above, PseudoWinter TP below), so a Chaser buys the dip if a bottom order fills and strength if a top order fills.
 
 ### Edges
 
@@ -218,7 +222,7 @@ An optional entry filter: the **Groups** toggle (`boGroups`, default **on**; off
 
 - **Logs**: each scan logs one line of numbers, `Scan 100 · filtered 0 stable / 0 illiq / 1 unusable · 91 in 14 groups · inverse 2 (links 7, failed 5, best -62%) · 12 samples, oldest 3h40m of 4h`, where `inverse` is the sets found, `links` the ticker-group pairs at -50% or worse, `failed` those that missed the half-of-members rule and `best` the strongest link (`links 0` = nothing came close, `links 7, failed 7` = close but too scattered); a scan with under two usable tickers logs `Scan 100: 1 usable, no new sample`. A batch that places nothing logs why once per change of reason (`Skipped: max positions 5/5`, `Skipped: no free slot (30/30 bundles, 0 host slots)` or `Skipped: drawdown halt / gains lock`). Each placed bundle logs one short line, `SNXX: top +4.03% | TP 24.44% SL 24.16% | INV con Psi -74%` (edge moves, TP / SL ROI, `retry N`, `INV` and the group, an older sample's age last), and the host's own `[CND]` line carries the price, target and worst case.
 
-Defaults: **on**, 100 tickers, 4 hours. With Groups on and no group of two or more in any held sample, nothing fresh is entered until a later scan finds one; retries still go. Groups' own settings (**Inversion**, **Scan tickers**, **Validity hours**) are hidden while Groups is off.
+Defaults: **on**, 100 tickers, 4 hours. With Groups on and no group of two or more in any held sample, nothing fresh is entered until a later scan finds one; retries still go. Groups' own settings (**Swap weaker**, **Inversion**, **Validity hours**) are hidden while Groups is off, and **Scan tickers** shows with Groups or [Power Scaling](#power-scaling-and-swap-weaker) on.
 
 ### Inversion
 
@@ -231,6 +235,24 @@ An optional test feature: the **Inversion** buttons **Top** and **Bottom** (`boI
 - **Retries** keep the role the ticker was entered with; with both Inversion edges deselected meanwhile they are retried as normal tickers.
 - **Log**: with an edge selected, each batch logs `Inversion top · 12 samples · 4 inverse sets · 12 inverse / 30 positive to enter (2 inverse ineligible)` once per change, even when no bundle can be placed. *Ineligible* = inverse tickers of the sets that are not in today's pool (already holding a bundle, graylisted, banned or held).
 - **Win / loss readout**: every entry from the groups is stamped **Positive** or **Inverse** (also with Inversion off, so Positive is a baseline), and an inverse position's badge ends in **INV**. Under the group tables (always shown with Groups on, zeros until a stamped trade closes), `Closed by correlation: Positive 12W 7L (63%) · Inverse 3W 5L (38%)` counts closed Breakout trades by that stamp. Entries from random tickers (Groups off) carry no stamp.
+
+### Power Scaling and Swap weaker
+
+Two toggles, both default **off** (Breakout 1.48.0). **Power Scaling** (`boPowerScale`) ranks tickers by **projected TP**, the TP ROI % they would get (TP move × leverage), and **Swap weaker** (`boGroupSwap`, needs [Groups](#groups)) acts on correlation.
+
+- **Entry order**: with Power Scaling on, fresh tickers are entered highest projected TP first. With Groups on as well, the order uses a **blended score**, half TP and half correlation, each measured against the highest being compared, so group rank no longer sets the order; with Groups off, a random **Scan tickers** sample is scored.
+- **Replacement**: happens only when no free slot is left. The best newcomer takes the place of the weakest resting bundle or cond., and only on a strictly better score.
+
+| On | Replacement is decided by |
+|---|---|
+| Power Scaling | Projected TP |
+| Swap weaker | Correlation |
+| Both | Blended score |
+
+- **Figures compared**: a resting cond. keeps the TP it was placed with. Its correlation is read from the held samples, falling back to the figure it was entered with, and a cond. with no figure (a random entry) is left alone by Swap weaker.
+- **Safety**: the newcomer passes the filters, price and leverage checks **before** anything is cancelled. A replaced [retry](#retry) stays scheduled.
+- **Inversion**: with an edge selected, a ticker only replaces one of its own role, so the slot balance holds.
+- **Log**: `SOLUSDT (TP 42%, corr 81%) replaced XRPUSDT (TP 30%, corr 64%)`, listing whichever figures are in use.
 
 ### The bundle
 
@@ -283,7 +305,9 @@ Each setting's explanation sits behind a circled **!** button next to it (click 
 | **Edges** (`boTop` / `boBottom`, default Chaser Top, Winter Bottom) | Which orders a ticker gets: both for a bundle, one for a single regular cond. At least one stays on ([Edges](#edges)). |
 | **Groups** (`boGroups`, default **on**) | Enter only from groups of tickers that move alike; off = random tickers ([Groups](#groups)). |
 | **Inversion** (`boInvTop`, `boInvBottom`, default **Bottom** on PseudoChaser, **Top** on PseudoWinter; neither = off) | Shown with Groups on: also enter the tickers inverse to a group at the selected edge(s), independent of the regular Edges (both: bundles); a ticker in both roles enters on its stronger correlation, and the role holding fewer standing bundles goes first ([Inversion](#inversion)). |
-| **Scan tickers** (`boScanN`, default **100**, 10 to 300) | Shown with Groups on: how many random tickers get their 24 candles fetched and grouped per scan. |
+| **Swap weaker** (`boGroupSwap`, default off) | Shown with Groups on: with no free slot, a better correlated ticker replaces the weakest resting cond. ([Swap weaker](#power-scaling-and-swap-weaker)). |
+| **Power Scaling** (`boPowerScale`, default off) | Enter the highest projected TP first and replace lower resting conds. ([Power Scaling](#power-scaling-and-swap-weaker)). |
+| **Scan tickers** (`boScanN`, default **100**, 10 to 300) | Shown with Groups or Power Scaling on: how many random tickers get their 24 candles checked per scan. |
 | **Validity hours** (`boValidH`, default **4**, 0 to 168) | Shown with Groups on: how long a scan sample is kept before it is expunged. A scan joins the samples on every batch, and entries and the inverse table use all samples still held; 0 = only the newest ([Validity](#groups)). |
 | **Max bundles** (`boMaxBundles`, default **30**, 1 to 100) | How many tickers hold a bundle or cond. at once, one slot each, within the host's **Max Cond. Orders**. A new value is used from the next batch. |
 | **Order life** (`boLifeMins`, default **1440**) | Minutes before an unfilled bundle or cond. is cancelled. |
@@ -385,7 +409,7 @@ The newest 25 candles are fetched (`interval=60`) and the forming one dropped; a
 
 #### Batch
 
-Each scan, `_boBatch` runs when Breakout Mode and Binary Mode are on and entries are not halted: it syncs, applies the Max Positions guard, settles closed trades, builds the pool (USDT pairs that are not banned, held, scheduled, in `megacapExclude` or graylisted, in random order), expunges the expired samples (`_boPrune`) and, with Groups on, runs `_boGroupScan` on **every** batch, before the Max Positions and free-slot checks, so no limit stops the sampling. The free count is **Max bundles** minus the bundles standing, capped by the host's free cond. slots; scheduled tickers (`boRedo`) go first, then the pool in random order (Groups off) or in `_boSamplesOrder` order (Groups on: `_boGroupOrder` per held sample, newest first, each ticker once, stamped with `_boRole` and `_boWhy`), each placement taking the positive or inverse queue whose role holds fewer standing bundles (`_boRoleCount`). Per ticker `_boPrep` reads the candles, filters, price and leverage and `_boPlace` places the bundle or single cond., the opened position carries `_bo`, `_boEdge`, `_boTry`, `_boRole` and the move / TP / SL figures onto its closed trade, and a batch that places nothing logs why through `_boSkip`.
+Each scan, `_boBatch` runs when Breakout Mode and Binary Mode are on and entries are not halted: it syncs, applies the Max Positions guard, settles closed trades, builds the pool (USDT pairs that are not banned, held, scheduled, in `megacapExclude` or graylisted, in random order), expunges the expired samples (`_boPrune`) and, with Groups on, runs `_boGroupScan` on **every** batch, before the Max Positions and free-slot checks, so no limit stops the sampling. The free count is **Max bundles** minus the bundles standing, capped by the host's free cond. slots; scheduled tickers (`boRedo`) go first, then the pool in random order (Groups off) or in `_boSamplesOrder` order (Groups on: `_boGroupOrder` per held sample, newest first, each ticker once, stamped with `_boRole` and `_boWhy`), each placement (after `_boScoreTp` and a sort by `_boScorer` with Power Scaling on) taking the positive or inverse queue whose role holds fewer standing bundles (`_boRoleCount`). Per ticker `_boPrep` reads the candles, filters, price and leverage and `_boPlace` places the bundle or single cond., the opened position carries `_bo`, `_boEdge`, `_boTry`, `_boRole` and the move / TP / SL figures onto its closed trade, and a batch that places nothing logs why through `_boSkip`. With no free slot left and either toggle on, `_boReplace` cancels the weakest resting cond. for a better candidate (it stops after 10 failed candidates).
 
 #### TP / SL
 
@@ -417,6 +441,7 @@ These sit in the bot's config and travel with an export, except the saved group 
 | **Settled mark** (`boClosedMark`) | `closedAt` of the newest closed trade already settled. |
 | **Graylist / Whitelist** (`boGray` / `boWhite`) | Symbol → epoch ms, held one week. |
 | **Edges** (`boTop`, `boBottom`) | Two booleans. |
+| **Scaling toggles** (`boPowerScale`, `boGroupSwap`) | Two booleans; each cond.'s `candidate` also carries `_boCorr`, the correlation it was entered with. |
 | **Groups and retries** (`boGroups`, `boInvTop`, `boInvBottom`, `boInvDef`, `boScanN`, `boValidH`, `boMaxRetry`) | Three booleans and four numbers; `boInvDef` marks that the Inversion default has been applied once. |
 | **Bundles and conds.** (in `condOrders`) | The host's order records with tag `breakout`, kind `top` / `bottom` and a `candidate` carrying the position's stamps and `_tpPct` / `_slPct`: bundle `bo` for a pair, no bundle (and `candidate._boOne`) for a single-edge cond. |
 
@@ -430,6 +455,7 @@ Settings from earlier versions that this one no longer uses (`boInvert`, the Inv
 - **Edges**: `_boEdges()` (falls back to the side's default if neither edge is on) and `_boEdgeSet(side)`.
 - **Groups**: `_boGroupScan`, `_boRec`, `_boZ` / `_boZV`, `_boScreen`, `_boCluster`, `_boRank`, `_boGroupOrder`, `_boSamplesOrder`, `_boValidMs`, the samples' `_boLive` / `_boTop` / `_boPrune` / `_boAgeTxt`, `_boConTxt` / `_boSkip` (log text), `_boSnapRead` / `_boSnapWrite` / `_boSnapClear` and the table's `_boGroupRows` / `_boGroupTip` / `_boGroupMeta` / `_boMirrorRows` / `_boMirrorTip` / `_boFiltTxt`. **Inversion**: `_boInvEdges` / `_boInvOn` / `_boInvEdgeSet(side)`, `_boRoleKey(role)` (a stored role as it applies now), `_boRoleCount()` (standing bundles per role) and `_boRoleTxt()` (the win / loss line). `_boSamples` holds the samples in memory (newest first) and `_boGroups` the newest.
 - **Badge**: `registerRoleBadge` reads `_boEdge` and `_boTry` off a position and returns **TOP** or **BOTTOM**, with **R1**, **R2**… added for a retry and **INV** for an inverse entry (`_boRole`).
+- **Scaling**: `_boScoreTp(list)` stamps `_boTp`, `_boScorer(set, useTp, useCorr)` returns the score function and `_boReplace(cands, taken)` does the swaps.
 - **Leverage**: `_boLev` uses `resolveEffectiveLeverage` where the host has it (PseudoWinter), else `leverage`.
 
 ### localStorage Keys
